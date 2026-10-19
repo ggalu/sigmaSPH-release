@@ -1,0 +1,131 @@
+{
+  "Domain": {
+    "particleRadius": 0.125,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.004,
+    "maxSteps": 40000,
+    "stepsPerRenderUpdate": 5,
+    "pairSoundSpeed": "sameMaterial"
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": false,
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+  "Materials": [
+    {
+      "name": "pbx9404",
+      "density0": 1.84e-06,
+      "delta": 0.0,
+      "eos": {
+        "type": "jwl",
+        "A": 852.4,
+        "B": 18.02,
+        "R1": 4.6,
+        "R2": 1.3,
+        "omega": 0.38,
+        "e0": 5543500.0,
+        "detonationVelocity": 8800.0,
+        "cjDensity": 2.4878e-06
+      }
+    }
+  ],
+  "Burn": {
+    "width": 1.5,
+    "lengthScale": "h",
+    "volumeBurn": true
+  },
+  "Detonators": [
+    {
+      "point": [
+        4.0,
+        6.0,
+        1.125
+      ],
+      "time": 0.0
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.005,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 0.0
+  },
+  "Erosion": {
+    "mode": "off"
+  },
+  "Output": {
+    "netcdf": false,
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "burnFraction",
+    "cameraMode": "front"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "start": [
+        4.0,
+        4.0,
+        -0.01
+      ],
+      "end": [
+        24.01,
+        8.01,
+        0.01
+      ],
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 1.84e-06,
+      "color": [
+        220,
+        120,
+        40
+      ],
+      "material": "pbx9404"
+    }
+  ]
+}

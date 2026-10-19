@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Shortcut for the Warp runner.
+#
+#   run hvi_3d_quarter_al2017.json [options]
+#
+# is the same as
+#
+#   python3 src/run_warp.py --scene_file data/scenes/hvi_3d_quarter_al2017.json [options]
+#
+# The deck is looked up as given first (a path to any deck works), then in data/scenes/;
+# the .json may be left out.  Further options go to run_warp.py unchanged (--no-gui,
+# --field velocity, --max-steps 500, ...).  Output files are written to the current
+# directory, as with run_warp.py.  Uses the python3 of the active environment.
+#
+# Called without arguments, with -h/--help, with a deck that is not found or with an option
+# run_warp.py does not know, it prints every option run_warp.py supports (taken from its own
+# --help, so the list cannot fall behind) and the decks in data/scenes/.
+set -euo pipefail
+
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+runner="$root/src/run_warp.py"
+
+usage() {
+    {
+        echo "usage: run <deck>[.json] [options]"
+        echo
+        echo "Options, passed on to src/run_warp.py (--scene_file is set from <deck>):"
+        python3 "$runner" --help | sed -n '/^option/,$p' | tail -n +2
+        echo
+        echo "Decks in $root/data/scenes:"
+        (cd "$root/data/scenes" && ls *.json *.toml 2>/dev/null | sed 's/^/  /')
+    } >&2
+}
+
+if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
+    usage
+    exit 1
+fi
+
+# The option names run_warp.py accepts, read from its help text.
+known="$(python3 "$runner" --help | grep -oE '^ +-{1,2}[A-Za-z][A-Za-z0-9_-]*' | tr -d ' ')"
+
+deck="$1"; shift
+for arg in "$@"; do
+    if [[ "$arg" == -* ]]; then
+        name="${arg%%=*}"
+        if ! grep -qxF -- "$name" <<< "$known"; then
+            echo "run: unknown option '$arg'" >&2
+            echo >&2
+            usage
+            exit 1
+        fi
+    fi
+done
+
+for cand in "$deck" "$root/data/scenes/$deck" "$root/data/scenes/$deck.json"; do
+    if [[ -f "$cand" ]]; then
+        exec python3 "$runner" --scene_file "$cand" "$@"
+    fi
+done
+echo "run: no deck '$deck' here or in $root/data/scenes" >&2
+echo >&2
+usage
+exit 1

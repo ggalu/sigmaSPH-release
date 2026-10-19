@@ -1,0 +1,18 @@
+# The environment of the Warp SPH solver:  mamba env create -f environment.yml
+# The versions are those it was last run with (2026-10-04), installed the same way:
+# pyglet from conda-forge, the rest from PyPI. The viewer needs Warp 1.17, because it
+# uses a class of Warp's render module that is not public API.
+name: sigmasph
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pyglet=2.1
+  - pip
+  - pip:
+      - warp-lang==1.17.0
+      - numpy==2.4.6
+      - scipy==1.18.1
+      - matplotlib==3.11.2
+      - netCDF4==1.7.4
+      - shapely==2.1.2          # preprocessor2D/preprocessor_particle_generator.py

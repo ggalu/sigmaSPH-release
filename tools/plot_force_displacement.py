@@ -4,9 +4,9 @@
 Plot Force vs Displacement Curve for Constraints in sigmaSPH.
 
 Usage:
-    mamba run -n taichi python3 tools/plot_force_displacement.py --csv tensile_axi_dogbone_constraints.csv
+    python3 tools/plot_force_displacement.py --csv tensile_axi_dogbone_constraints.csv
     or
-    mamba run -n taichi python3 tools/plot_force_displacement.py --scene tensile_axi_dogbone
+    python3 tools/plot_force_displacement.py --scene tensile_axi_dogbone
 
 Produces a high-resolution PNG figure showing:
   1. Force vs Displacement (with elastic stiffness fit, yield, and ultimate tensile load)

@@ -14,8 +14,8 @@
 #     a quarter of Kim et al.'s 1.7 M at their own spacing.
 #   - Unit system: mm, ms, GPa (density in kg/mm^3, velocity in mm/ms = m/s).
 #
-# Purpose: the long-time fragmentation of the plate (CODE_DESCRIPTION 6.11, "The
-# Grady-Kipp tension card"; reports/hjc_tension_grady_kipp_2026-09-26.md).  It is the
+# Purpose: the long-time fragmentation of the plate (CODE_DESCRIPTION §6.7, "Grady–Kipp
+# tension card"; record reports/hjc_tension_grady_kipp_2026-09-26.md, in the git history).  It is the
 # 1 mm twin of the 2 mm deck hvi_3d_quarter_al_concrete150_chocron_gk_dx2_mm_GPa_ms.json,
 # retired on 2026-09-27 (in the history up to commit 1a58098), and differs from it only
 # in what the spacing sets.  At 2 mm the plate broke into sectors; at 1 mm it stays one

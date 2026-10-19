@@ -4,3 +4,5 @@ __pycache__/
 *.csv
 *.png
 !documentation/figures/*.png
+*_messages.log
+imgui.ini

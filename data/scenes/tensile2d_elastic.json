@@ -1,0 +1,163 @@
+{
+  "Domain": {
+    "start": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "end": [
+      2.0,
+      3.0,
+      0.18
+    ],
+    "particleRadius": 0.01,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "reflect"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 1.35,
+    "maxSteps": 100000,
+    "stepsPerRenderUpdate": 20
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.02,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false
+  },
+  "Materials": [
+    {
+      "name": "specimen",
+      "density0": 1000,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 10000000.0,
+        "poissonRatio": 0.3
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rampTime": 0.9
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle"
+    }
+  },
+  "Output": {
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "vonMises",
+    "cameraMode": "front"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "start": [
+        0.5,
+        0.5,
+        0.09
+      ],
+      "end": [
+        1.5,
+        2.5,
+        0.09001
+      ],
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 1000.0,
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "material": "specimen"
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "bottom",
+      "region": [
+        [
+          0.49,
+          0.49,
+          0.0
+        ],
+        [
+          1.51,
+          0.57,
+          0.18
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        0.0,
+        -0.2574,
+        0.0
+      ]
+    },
+    {
+      "name": "top",
+      "region": [
+        [
+          0.49,
+          2.41,
+          0.0
+        ],
+        [
+          1.51,
+          2.49,
+          0.18
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        0.0,
+        0.2574,
+        0.0
+      ]
+    }
+  ]
+}
