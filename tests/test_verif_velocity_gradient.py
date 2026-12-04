@@ -119,6 +119,44 @@ class TestVelocityGradient(unittest.TestCase):
             f"Spin tensor error {rel_omega_err:.4e} exceeds 2% (measured: {mean_omega:.4f}, expected: {-omega_z:.4f})"
         )
 
+    def test_rigid_rotation_rpic_free_surface_strain_free(self):
+        """Verify that RPIC maintains zero strain rate everywhere including the free surface."""
+        dx0 = 0.01
+        size = (0.20, 0.20, 0.01)
+        lower = (-0.10, -0.10, 0.0)
+        h = 3.0 * dx0
+
+        solver = make_solver(lower=lower, size=size, dx0=dx0, dim_mode=1, kernel_correction="rpic")
+        pos = solver.dump()["position"]
+
+        omega_z = 5.0  # rad/s
+        v_np = np.zeros_like(pos)
+        v_np[:, 0] = -omega_z * pos[:, 1]
+        v_np[:, 1] = +omega_z * pos[:, 0]
+        solver.v = wp.from_numpy(v_np.astype(np.float32), dtype=wp.vec3, device="cuda:0")
+
+        solver.step()
+        grad_v = solver.grad_v.numpy()
+
+        # Check ALL particles, including free surfaces and corners
+        D_xx = grad_v[:, 0, 0]
+        D_yy = grad_v[:, 1, 1]
+        D_xy = 0.5 * (grad_v[:, 0, 1] + grad_v[:, 1, 0])
+        Omega_xy = 0.5 * (grad_v[:, 0, 1] - grad_v[:, 1, 0])
+
+        max_D_all = max(np.max(np.abs(D_xx)), np.max(np.abs(D_yy)), np.max(np.abs(D_xy)))
+        self.assertLess(
+            max_D_all, 1.0e-4,
+            f"Spurious rate of deformation under pure rotation with RPIC {max_D_all:.4e} exceeds 1e-4"
+        )
+
+        # Omega_xy must be exactly -omega_z everywhere
+        max_omega_err = np.max(np.abs(Omega_xy - (-omega_z)))
+        self.assertLess(
+            max_omega_err, 1.0e-3,
+            f"Spin tensor error with RPIC {max_omega_err:.4e} exceeds 1e-3 across entire domain"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

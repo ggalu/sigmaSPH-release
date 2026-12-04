@@ -1,0 +1,118 @@
+# ==============================================================================
+# Clamped elastic cantilever in 3D, vibrating in its first bending mode
+# ==============================================================================
+# Purpose: example E2 of the CPC article. A straight elastic beam of square section is clamped
+#          at one end and released with the velocity field of its first bending mode, so that
+#          it vibrates freely. The period of the vibration is compared with beam theory, and
+#          the loss of amplitude per period (the logarithmic decrement) measures the numerical
+#          dissipation of the scheme, in particular that of the hourglass damper.
+#
+# Physical configuration:
+#   - Body: free length L = 1.0 m along x, square section 0.1 m x 0.1 m (slenderness 10),
+#     centred on the x axis. Behind the clamped end, a block of particles of length 3 dx0
+#     (the kernel support) lies in -3 dx0 < x < 0 and is held fixed by the constraint
+#     "clamp", so that the particles at x > 0 have a full support at the clamp.
+#   - Material: hypoelastic, E = 10 MPa, nu = 0.3, rho = 1000 kg/m^3 (the material of the
+#     spinning beam 04-01); P-wave speed 116 m/s. First bending frequency 1.61540 Hz by
+#     Euler-Bernoulli and 1.60288 Hz by Timoshenko (shear coefficient of Cowper, rotary
+#     inertia), from tools/cantilever_reference.py.
+#   - Initial state: unstressed, with the velocity of the first clamped-free mode in y,
+#     v_y = v_tip phi(x / L) / phi(1), phi the Euler-Bernoulli mode shape, v_tip = 0.05 m/s
+#     (tip amplitude about 5 mm, 0.5% of L), and zero in the clamp. No deck key sets such a
+#     field; tools/cantilever_e2.py builds the solver from this deck, writes the field into
+#     the velocity array before the first step, and records the tip displacement and the
+#     energy stores over time. Run without the tool, the deck holds a beam at rest.
+#   - Discretisation: dx0 = 0.005 m (20 particles across the depth) in this deck; the tool
+#     varies dx0 (10, 20 and 40 particles across the depth).
+#   - Stabilisers: the full velocity-gradient correction with its consistent force at the
+#     guard tolerance 0.05 (the order of preference of the repository), particle shifting
+#     (the elastic card of 03-02_oscillation.json), and the hourglass damper at alpha = 0.1,
+#     the setting under which the spinning beam 04-01 kept its bending vibration. The tool
+#     varies alpha (0, 0.1, 1, 4) and turns the shifting off. No viscosity: the beam carries
+#     no shock, and the dissipation measured is that of the stabilisers.
+#   - Unit system: SI (m, kg, s, Pa).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [-0.2, -0.5, -0.5],
+    "end": [1.2, 0.5, 0.5],           # the open boundary is never reached
+    "particleRadius": 0.0025,         # dx0 = 0.005 m, 20 particles across the depth
+    "supportRadiusFactor": 6.0,       # kernel support 3 dx0
+    "boundary": "open"
+  },
+
+  "Time": {
+    "CFL": 0.3,
+    "duration": 9.3582,               # 15 periods of the Timoshenko frequency (0.62388 s)
+    "maxSteps": 10000000,
+    "stepsPerRenderUpdate": 50
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,    # bending puts one side in tension
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+
+  "Materials": [
+    {
+      "name": "beam",
+      "density0": 1000.0,
+      "eos": { "type": "linear" },    # p = K (rho / rho0 - 1)
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 1.0e7,
+        "poissonRatio": 0.3
+      }
+    }
+  ],
+
+  "Load": { "gravitation": [0.0, 0.0, 0.0] },
+
+  "Hourglass": { "alpha": 0.1 },
+
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.05,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+
+  "Output": {
+    "netcdf": false,
+    "constraints": true,
+    "constraintsInterval": 10
+  },
+
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "beam",
+      "start": [-0.015, -0.05, -0.05],  # 3 dx0 of clamp behind x = 0; the tool scales it with dx0
+      "end": [1.0, 0.05, 0.05],
+      "velocity": [0.0, 0.0, 0.0],      # the mode velocity is set by tools/cantilever_e2.py
+      "density": 1000.0,
+      "color": [200, 120, 60]
+    }
+  ],
+
+  "Constraints": [
+    {
+      "name": "clamp",                  # every particle behind x = 0 is held fixed
+      "region": [[-1.0, -1.0, -1.0], [0.0, 1.0, 1.0]],
+      "components": "xyz",
+      "displacement": [0.0, 0.0, 0.0]
+    }
+  ]
+}

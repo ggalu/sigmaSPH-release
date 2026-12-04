@@ -57,7 +57,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
             "Tm": self.Tm,
             "m": self.m,
         }
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=self.rho0,
             E=self.E,
             nu=self.nu,
@@ -66,7 +66,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
             jc_params=jc_params,
             cv=0.0,  # Cold test
         )
-        driver = ConstitutiveDriver(matc, num_points=1)
+        driver = ConstitutiveDriver(cm, num_points=1)
         strain_rate = 1.0  # s^-1
         dt = 1.0e-4
 
@@ -104,7 +104,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
                 "Tm": self.Tm,
                 "m": self.m,
             }
-            matc = pack_material_constants(
+            cm = pack_material_constants(
                 density0=self.rho0,
                 E=self.E,
                 nu=self.nu,
@@ -113,7 +113,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
                 jc_params=jc_params,
                 cv=0.0,
             )
-            driver = ConstitutiveDriver(matc, num_points=1)
+            driver = ConstitutiveDriver(cm, num_points=1)
             # Use small dt chosen so dt * rate = 0.001 per step
             dt = 0.001 / rate
             L = np.zeros((3, 3), dtype=np.float32)
@@ -158,7 +158,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
             "Tm": self.Tm,
             "m": self.m,
         }
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=self.rho0,
             E=self.E,
             nu=self.nu,
@@ -167,7 +167,7 @@ class TestConstitutiveJohnsonCook(unittest.TestCase):
             jc_params=jc_params,
             cv=self.Cp,
         )
-        driver = ConstitutiveDriver(matc, num_points=1)
+        driver = ConstitutiveDriver(cm, num_points=1)
         shear_rate = 1000.0  # s^-1 (high rate isochoric pure shear)
         dt = 5.0e-6
 

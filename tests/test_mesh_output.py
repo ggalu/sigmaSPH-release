@@ -19,6 +19,8 @@ import struct
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testkit_files import scene  # noqa: E402  (the decks the tests read)
 import xml.etree.ElementTree as ET
 
 import numpy as np
@@ -81,6 +83,69 @@ class TestMeshOutput(unittest.TestCase):
                 self.assertEqual((ct, ot), (ctext, otext), "topology bytes differ between frames")
                 np.testing.assert_allclose(pts[:4], a + (0.0, 0.5, 2.0)[k])
                 np.testing.assert_allclose(pts[4:], b)
+
+    def test_netcdf_and_mesh_output_upon_termination(self):
+        """Verify that NetCDF trajectory and mesh trajectory flush the state at the end
+        of the last timestep upon termination (close_output), even when the run stops
+        between periodic interval steps."""
+        from netCDF4 import Dataset
+        from warp_sph import WarpSPHSolver
+
+        scene_path = scene("03-02_oscillation.json")
+        with tempfile.TemporaryDirectory() as d:
+            nc_path = os.path.join(d, "osc_test_warp.nc")
+            s = WarpSPHSolver(scene_path, device="cuda:0")
+            # Set interval to 20 steps, but run only 5 steps
+            s.enable_netcdf(nc_path, every_steps=20)
+            for _ in range(5):
+                s.step()
+            final_time = s.time
+            self.assertEqual(s.step_count, 5)
+            s.close_output()
+
+            # NetCDF file must exist and contain exactly 2 frames: t=0 and t=final_time
+            self.assertTrue(os.path.exists(nc_path))
+            with Dataset(nc_path, "r") as ds:
+                times = ds.variables["time"][:]
+                self.assertEqual(len(times), 2)
+                self.assertEqual(times[0], 0.0)
+                self.assertAlmostEqual(float(times[1]), float(final_time), places=5)
+                # Verify atom count matches solver particles
+                self.assertEqual(ds.dimensions["atom"].size, s.num_particles)
+
+    def test_netcdf_frames_by_simulated_time(self):
+        """With every_time (Output.timeInterval), a frame precedes the first step whose start
+        time reaches each multiple k * every_time: the frame times lie in [k dt_out,
+        k dt_out + dt) for consecutive k, and the final frame of close_output follows."""
+        from netCDF4 import Dataset
+        from warp_sph import WarpSPHSolver
+
+        scene_path = scene("03-02_oscillation.json")
+        with tempfile.TemporaryDirectory() as d:
+            nc_path = os.path.join(d, "osc_time_warp.nc")
+            s = WarpSPHSolver(scene_path, device="cuda:0")
+            dts = []
+            for _ in range(3):
+                s.step()
+                dts.append(s.dt)
+            s.close_output()
+            dt_out = 7.3 * max(dts)
+            s = WarpSPHSolver(scene_path, device="cuda:0")
+            s.enable_netcdf(nc_path, every_steps=1, every_time=dt_out)
+            dt_max = 0.0
+            while s.time < 4.5 * dt_out:
+                s.step()
+                dt_max = max(dt_max, s.dt)
+            final_time = s.time
+            s.close_output()
+            with Dataset(nc_path, "r") as ds:
+                times = np.asarray(ds.variables["time"][:], dtype=float)
+            # frames at k = 0..4, then the final frame
+            self.assertEqual(len(times), 6, times)
+            for k in range(5):
+                self.assertGreaterEqual(times[k], k * dt_out * (1 - 1e-6))
+                self.assertLess(times[k], k * dt_out + dt_max * (1 + 1e-6))
+            self.assertAlmostEqual(float(times[-1]), float(final_time), places=5)
 
 
 if __name__ == "__main__":

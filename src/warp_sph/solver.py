@@ -8,6 +8,7 @@ writes the NetCDF and deck output, and reports dump(), energy_terms() and the st
 step itself, with the particle state it reads, its specialised kernels and its driver, is the
 class solid_step.SolidStep, which WarpSPHSolver inherits (CODE_DESCRIPTION 4.1).
 """
+import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
 import numpy as np
@@ -17,17 +18,17 @@ from .materials import (
     EOS_MIE_GRUNEISEN,
     EOS_HJC,
     EOS_JWL,
-    DAMAGE_NONE,
-    DAMAGE_JOHNSON_COOK,
-    DAMAGE_COCKS_ASHBY,
+    EOS_LDF,
 )
 from .scene_loader import SceneData, load_json_scene
+from .deck_check import DeckRefusedError  # noqa: F401  (re-exported)
 from . import solid_step as ss
 from .solid_step import NonFiniteStateError, ScalarHolder  # noqa: F401  (re-exported)
 
 
-class DeckRefusedError(ValueError):
-    """A deck with a feature that the solver does not implement."""
+# The NetCDF fields of Output.rpicDiagnostics, in the order of kernel_math.correction_diag
+RDIAG_FIELDS = ("corr_beta", "corr_lmin", "corr_kmin", "corr_kappaK", "corr_ratio",
+                "corr_nn", "corr_omega", "corr_gnorm")
 
 
 class WarpSPHSolver(ss.SolidStep):
@@ -40,8 +41,13 @@ class WarpSPHSolver(ss.SolidStep):
         scene: Union[str, Path, SceneData],
         device: str = "cuda:0",
         hash_grid_dim: Optional[int] = None,
+        neighbour_list_only: bool = False,
     ):
         wp.init()
+        # A deck whose smoothing length differs between particles is accepted only to build
+        # the neighbour list (_build_neighbour_list), which is all of it that is implemented
+        # (plans/PLAN_variable_smoothing_length_2026-10-20.md); the step then refuses to run.
+        self.neighbour_list_only = bool(neighbour_list_only)
         self.device = wp.get_device(device)
 
         self.scene_name = Path(scene).name if isinstance(scene, (str, Path)) else "deck"
@@ -53,6 +59,34 @@ class WarpSPHSolver(ss.SolidStep):
             raise TypeError(f"Expected scene as str, Path, or SceneData, got {type(scene)}")
 
         sd = self.scene_data
+
+        # The Eulerian blast coupling rasterises SPH particles onto its grid and
+        # loads the gas force back onto particles only (eulerian_blast/coupling.py).
+        # A deck that carries bodies outside the particle arrays beside an enabled
+        # BlastSolver is refused here, before any manager is built, because such a
+        # body would run with a gas that neither feels it nor moves it, silently.
+        _cfg = getattr(sd, "raw_config", {}) or {}
+        _blast_cfg = _cfg.get("BlastSolver")
+        if _blast_cfg and _blast_cfg.get("enabled", False):
+            _conflicts = {
+                "MeshBodies": "BlastSolver is not coupled to mesh bodies "
+                              "(MeshBodies, any wallModel): the coupling loads and "
+                              "rasterises SPH particles only, so a mesh body would "
+                              "neither feel the gas nor move it",
+                "ShellBodies": "BlastSolver is not coupled to shell bodies "
+                               "(ShellBodies): the coupling loads and rasterises SPH "
+                               "particles only, so shell nodes would neither feel "
+                               "the gas nor move it",
+                "Constraints": "BlastSolver has not been tested with displacement "
+                               "constraints (Constraints): the gas force enters the "
+                               "particle acceleration that the constraint grips then "
+                               "project, and the bookkeeping of that combination is "
+                               "unverified",
+            }
+            for _card, _message in _conflicts.items():
+                if _cfg.get(_card):
+                    raise DeckRefusedError(_message)
+
         self.num_particles = sd.num_particles
         self.dim_mode = sd.dim_mode
         self.h = float(sd.h)
@@ -125,7 +159,8 @@ class WarpSPHSolver(ss.SolidStep):
         # A hypoElastic deck is a solid deck even when its only material has no strength
         # (dambreak2d_solid_tait): Taichi chooses the solver by Solver.type, not by material.
         self.has_solids = (str(sd.solver_type) == "hypoElastic"
-                           or any(m.is_solid or m.eos_type in (EOS_MIE_GRUNEISEN, EOS_HJC, EOS_JWL)
+                           or any(m.is_solid or m.eos_type in (EOS_MIE_GRUNEISEN, EOS_HJC, EOS_JWL,
+                                                               EOS_LDF)
                                   for m in sd.materials))
         # A deltaPlusSPH deck runs with the conventions of Taichi's DSPH solver
         # (SolidStep._init_step, CODE_DESCRIPTION 4.1).
@@ -167,17 +202,50 @@ class WarpSPHSolver(ss.SolidStep):
         self._check_deck("solid")
         self._init_state(hash_grid_dim)
         self._init_step()
+        self.blast = None
+        self._init_blast_solver()
 
         # A weakly compressible fluid needs a sound speed well above the flow speed: at
         # Mach 0.1 the density varies by about 1%, at 0.5 and above the Tait pressure
         # (exponent 7) runs away on a shock (sphere_water_impact_3d at 75 mm/ms with
         # c0 = 100 mm/ms diverged within 0.5 ms).  The initial speed is only a lower bound
-        # of the impact speed, which is why the limit asked for here is 0.2.
+        # of the impact speed, which is why the limit asked for here is 0.2.  The Riemann
+        # solver resolves the shock itself, so the warning is not given with it.
         v_start = float(np.max(np.linalg.norm(self.v.numpy(), axis=1))) if self.num_particles else 0.0
-        if self.c0 > 0.0 and v_start > 0.2 * self.c0:
+        if self.c0 > 0.0 and v_start > 0.2 * self.c0 and not self.riemann_solver:
             print(f"warp_sph: WARNING: initial particle speed {v_start:.4g} is {v_start / self.c0:.2f} of "
                   f"the sound speed c0 = {self.c0:.4g}; a weakly compressible fluid wants at most "
                   f"about 0.1-0.2, and a shock may run away.  Raise c0 or add artificial viscosity.")
+
+    def _init_blast_solver(self):
+        """Build the CFD coupling (eulerian_blast/coupling.py, BlastCoupling) when the deck
+        carries an enabled BlastSolver card; self.blast stays None without it, so a deck
+        without the card never imports eulerian_blast."""
+        cfg = getattr(self.scene_data, "raw_config", {}) or {}
+        b_cfg = cfg.get("BlastSolver")
+        if not b_cfg or not b_cfg.get("enabled", False):
+            self.blast = None
+            return
+        from .eulerian_blast.coupling import BlastCoupling
+        self.blast = BlastCoupling(self, b_cfg)
+        dt_cfd0 = self.blast.compute_timestep()
+        self.dt = min(self.dt, dt_cfd0)
+        self.dt_max = min(self.dt_max, dt_cfd0)
+
+    @property
+    def blast_solver(self):
+        """The EulerianBlastSolver of the coupling, for driver scripts and the tests."""
+        return self.blast.solver if self.blast is not None else None
+
+    @property
+    def blast_coupler(self):
+        """The SPHBlastCoupler of the coupling, for driver scripts and the tests."""
+        return self.blast.coupler if self.blast is not None else None
+
+    @property
+    def w_blast(self):
+        """The accumulated work the blast forces put on the solids (0.0 without a coupling)."""
+        return self.blast.w_blast if self.blast is not None else 0.0
 
     def _check_deck(self, path: str):
         """Stop on a deck key that the chosen path does not honour (deck_check.py)."""
@@ -216,23 +284,54 @@ class WarpSPHSolver(ss.SolidStep):
                               "xz": (0, 2), "yz": (1, 2)}.items():
                 out["sigma_" + k] = sig[:, a, b]
             out["von_mises"] = np.sqrt(1.5 * np.einsum("kij,kij->k", s, s))
-            out["eps_plastic"] = g(self.eps_p)
             # no particle is ever removed here (erosion "cap" only clamps the volume)
             out["eroded"] = np.zeros(N, dtype=np.int32)
-            kinds = {m.damage_type for m in sd.materials}
-            if kinds - {DAMAGE_NONE}:
-                out["damage"] = g(self.damage)
-            if DAMAGE_COCKS_ASHBY in kinds:
-                out["porosity"] = g(self.porosity)
-            if DAMAGE_JOHNSON_COOK in kinds:
-                out["jc_omega"] = g(self.omega)
-            if self.gk_on:
-                out["damage_t"] = g(self.damage_t)
-                out["flaw_eps_min"] = g(self.flaw_eps_min)
+            # the declared entries with an output name (eps_plastic, damage, damage_t, jc_omega,
+            # porosity, flaw_eps_min, ef_scale, ...; constitutive/registry.py, plan 2.6)
+            for f in self.output_fields:
+                b = self.output_numpy(f)
+                o = np.empty_like(b)
+                o[oid] = b
+                out[f.name] = o
             out["e_int"] = g(self.e_int)
             out["temperature"] = g(self.temp)
             if getattr(self, "jwl_on", False):
                 out["burn_f"] = g(self.burn_f)
+            if getattr(self, "ortho_on", False):
+                out["p_c"] = g(self.p_c)
+                # the frame and the damage vector are slots of hsv (constitutive/registry.py);
+                # a material without the orthotropic damage has a zero vector, as before
+                def gn(b):
+                    out_ = np.empty_like(b)
+                    out_[oid] = b
+                    return out_
+                fr = gn(self.entry_numpy("mat_frame"))
+                od = gn(self.ortho_damage_host())
+                out["mat_frame"] = fr
+                out["fibre_dir"] = fr[:, :, 0]
+                out["ortho_damage"] = od
+                # High-level composite damage categories
+                out["d_fibre"] = np.maximum(od[:, 0], od[:, 1])
+                out["d_matrix"] = np.maximum(od[:, 2], od[:, 3])
+                out["d_delam"] = od[:, 4]
+                out["d_shear"] = np.maximum(od[:, 5], np.maximum(od[:, 6], od[:, 7]))
+                # Detailed directional modes
+                out["d_1t"] = od[:, 0]
+                out["d_1c"] = od[:, 1]
+                out["d_2t"] = od[:, 2]
+                out["d_2c"] = od[:, 3]
+                out["d_3t"] = od[:, 4]
+                out["d_12"] = od[:, 5]
+                out["d_23"] = od[:, 6]
+                out["d_31"] = od[:, 7]
+        if getattr(self, "var_h", False):
+            # the per-particle smoothing length, which netcdf_writer writes when present
+            out["h"] = g(self.h_p)
+        if getattr(self, "rpic_diag", False):
+            # Output.rpicDiagnostics: the correction's diagnostics of the last gradient pass
+            d = g(self.rdiag)
+            for k, name in enumerate(RDIAG_FIELDS):
+                out[name] = d[:, k]
         return out
 
     @property
@@ -240,30 +339,119 @@ class WarpSPHSolver(ss.SolidStep):
         """Current per-particle temperature array (Kelvin)."""
         return self.temp
 
-    def enable_netcdf(self, path: Union[str, Path], every_steps: int):
+    def _nc_entry_fields(self):
+        """The scalar output fields of the declared entries, written as NetCDF variables of the
+        same name when the first dump holds them."""
+        return [f.name for f in getattr(self, "output_fields", ()) if f.entry.ncomp == 1]
+
+    def enable_netcdf(self, path: Union[str, Path], every_steps: int,
+                      every_time: Optional[float] = None):
         """Write `path` (AMBER NetCDF, netcdf_writer.py) every `every_steps` steps,
         counted from zero, so that the first frame is the state at t = 0, as the Taichi
-        runner does with Output.interval x Time.stepsPerRenderUpdate.  A frame holds the
-        state at the start of the step it precedes, with its time."""
+        runner does with Output.interval x Time.stepsPerRenderUpdate.  With `every_time`
+        (Output.timeInterval) the steps are ignored, and a frame is written at the first
+        step whose start time reaches the next multiple k * every_time, k = 0, 1, 2, ...;
+        a step longer than every_time skips the multiples it passes.  A frame holds the
+        state at the start of the step it precedes, with its time.  Upon termination
+        (close_output), a final frame is written at the end of the last timestep."""
         from .netcdf_writer import NetCDFTrajectoryWriter
         sd = self.scene_data
         size = np.asarray(sd.domain_end, dtype=float) - np.asarray(sd.domain_start, dtype=float)
-        self._nc = NetCDFTrajectoryWriter(str(path), size, self.has_solids, self.dim_mode != 0)
+        extra = [(n, n) for n in RDIAG_FIELDS] if getattr(self, "rpic_diag", False) else []
+        self._nc = NetCDFTrajectoryWriter(str(path), size, self.has_solids, self.dim_mode != 0,
+                                          extra_fields=extra,
+                                          entry_fields=self._nc_entry_fields())
         self._nc_every = max(1, int(every_steps))
+        self._nc_every_t = float(every_time) if every_time else None
+        self._nc_next_t = 0.0
+        self._nc_last_step = -1
 
-    def enable_deck_output(self, stem: str) -> Optional[str]:
-        """Switch on what the deck's Output block asks for that this solver can write:
-        Output.netcdf, to `<stem>_warp.nc` (the suffix keeps it apart from the Taichi
-        runner's `<stem>.nc`), a frame every Output.interval x Time.stepsPerRenderUpdate
-        steps.  Returns the file name, or None when the deck does not ask for it."""
+    def _frame_due(self) -> bool:
+        """Whether the step about to be taken is preceded by a NetCDF frame (enable_netcdf)."""
+        dt_out = getattr(self, "_nc_every_t", None)
+        if dt_out is None:
+            return self.step_count % self._nc_every == 0
+        # a relative tolerance, so that a time a rounding below k * dt_out still counts
+        if self.time < self._nc_next_t - 1.0e-9 * dt_out:
+            return False
+        self._nc_next_t = (math.floor(self.time / dt_out + 1.0e-9) + 1) * dt_out
+        return True
+
+    def _write_trajectory_frame(self):
+        """Append one frame to the NetCDF trajectory and the surface mesh trajectory,
+        if active and not already recorded at the current step count."""
+        if getattr(self, "_nc", None) is not None:
+            if getattr(self, "_nc_last_step", None) != self.step_count:
+                self._nc.write(self.dump(), self.time)
+                self._nc_last_step = self.step_count
+                rs = getattr(self, "_restart", None)
+                if rs is not None and (self._nc.frames_written - 1) % self._restart_every == 0:
+                    rs.write()
+                if getattr(self, "_mesh_out", None) is not None:
+                    self._mesh_out.write(self.step_count)
+
+    def enable_restart(self, path: Union[str, Path], every_frames: int = 1):
+        """Write the restart file `path` (restart.py) with every `every_frames`-th NetCDF
+        frame, the first included: the state at the start of the step the frame precedes."""
+        if self.blast is not None:
+            raise DeckRefusedError("BlastSolver does not currently support writing restart files")
+        from .restart import RestartWriter
+        self._restart = RestartWriter(path, self)
+        self._restart_every = max(1, int(every_frames))
+        print(f"warp_sph: restart file {path}, with every {self._restart_every}. NetCDF frame")
+
+    def load_restart(self, path: Union[str, Path], frame: int = -1) -> float:
+        """Continue from frame `frame` (default the last) of the restart file `path`
+        (restart.py); returns its time.  Call it before enable_deck_output, so that the first
+        trajectory frame and metrics row are those of the restored state."""
+        if self.blast is not None:
+            raise DeckRefusedError("BlastSolver does not currently support continuing from restart files")
+        from .restart import load_restart
+        return load_restart(self, path, frame)
+
+    def enable_metrics(self, path: Union[str, Path], every_steps: int):
+        """Write the global metrics (energy stores, the parts of IE, linear and angular
+        momentum) to the CSV file `path` every `every_steps` steps, counted from zero, so that
+        the first row is the state at t = 0 (metrics_log.MetricsLog)."""
+        from .metrics_log import MetricsLog
+        self._metrics = MetricsLog(self, str(path), every_steps)
+
+    def enable_deck_output(self, stem: str, netcdf: bool = True, metrics: bool = True,
+                           metrics_every: Optional[int] = None) -> Optional[str]:
+        """Switch on what the deck's Output block asks for that this solver can write.
+
+        The global metrics go to `<stem>_metrics.csv`, a row every Output.metricsInterval
+        steps (default 100; `metrics_every` overrides it), unless the deck sets
+        Output.metrics false or `metrics` is false.  Output.netcdf writes `<stem>_warp.nc`
+        (the suffix keeps it apart from the Taichi runner's `<stem>.nc`), a frame every
+        Output.interval x Time.stepsPerRenderUpdate steps, or every Output.timeInterval of
+        simulated time when the deck gives it, unless `netcdf` is false.  Returns the NetCDF
+        file name, or None when it is not written."""
         cfg = self.scene_data.raw_config
         out = cfg.get("Output", {}) or {}
-        if not out.get("netcdf", False):
+        if metrics and out.get("metrics", True):
+            every_m = int(metrics_every or out.get("metricsInterval") or 100)
+            self.enable_metrics(f"{stem}_metrics.csv", every_m)
+        if not netcdf or not out.get("netcdf", False):
             return None
         every = int(out.get("interval") or 1) * int(cfg.get("Time", {}).get("stepsPerRenderUpdate") or 1)
         path = f"{stem}_warp.nc"
-        self.enable_netcdf(path, every)
-        print(f"warp_sph: NetCDF trajectory {path}, a frame every {every} steps")
+        if out.get("relaxationNetcdf", False) and getattr(self, "relax_pending", False):
+            # the passes of Shifting.initialRelaxation, written at the first step
+            self._relax_nc_path = f"{stem}_relaxation_warp.nc"
+            print(f"warp_sph: relaxation passes to {self._relax_nc_path}")
+        every_t = out.get("timeInterval")
+        if every_t is not None:
+            every_t = float(every_t)
+            if not every_t > 0.0:
+                raise ValueError("Output.timeInterval must be positive")
+        self.enable_netcdf(path, every, every_t)
+        if out.get("restart", False):
+            self.enable_restart(f"{stem}_restart.nc", int(out.get("restartEvery") or 1))
+        if every_t is not None:
+            print(f"warp_sph: NetCDF trajectory {path}, a frame every {every_t:g} of simulated time")
+        else:
+            print(f"warp_sph: NetCDF trajectory {path}, a frame every {every} steps")
         if out.get("mesh", True):
             from .mesh_writer import MeshTrajectoryWriter, mesh_sources_of
             sources = mesh_sources_of(self)
@@ -273,22 +461,71 @@ class WarpSPHSolver(ss.SolidStep):
                 print(f"warp_sph: mesh trajectory {mesh_dir}/mesh.pvd, one .vtp with each NetCDF frame")
         return path
 
+    def _relaxation_writer(self):
+        """hook(k, residual) writing pass k of the relaxation, with each particle's residual,
+        to the file enable_deck_output named for Output.relaxationNetcdf; None without it."""
+        path = getattr(self, "_relax_nc_path", None)
+        if path is None:
+            return None
+        from .netcdf_writer import NetCDFTrajectoryWriter
+        sd = self.scene_data
+        size = np.asarray(sd.domain_end, dtype=float) - np.asarray(sd.domain_start, dtype=float)
+        w = NetCDFTrajectoryWriter(str(path), size, self.has_solids, self.dim_mode != 0,
+                                   extra_fields=[("relax_residual", "relax_residual")],
+                                   entry_fields=self._nc_entry_fields())
+        self._relax_nc = w
+
+        def hook(k, residual, final=False):
+            d = self.dump()
+            oid = self.orig_id.numpy()
+            res = np.empty(self.num_particles, dtype=np.float32)
+            res[oid] = self.relax_res.numpy()
+            d["relax_residual"] = res
+            w.write(d, float(k))
+            if final:
+                w.close()
+        return hook
+
     def close_output(self):
+        """Flush and close all trajectory and metrics outputs. If NetCDF trajectory output
+        is active, a final frame is written for the state at the end of the last timestep
+        unless that state was already written."""
+        if getattr(self, "_metrics", None) is not None:
+            self._metrics.close()
+            self._metrics = None
         if getattr(self, "_nc", None) is not None:
+            self._write_trajectory_frame()
             self._nc.close()
             self._nc = None
+        if getattr(self, "_restart", None) is not None:
+            self._restart.close()
+            self._restart = None
         if getattr(self, "_mesh_out", None) is not None:
             self._mesh_out.close()
             self._mesh_out = None
+        if self.blast is not None:
+            self.blast.close()
 
     def step(self):
-        """Execute one time step (_advance), after writing the NetCDF frame it precedes."""
-        if getattr(self, "_nc", None) is not None and self.step_count % self._nc_every == 0:
-            self._nc.write(self.dump(), self.time)
-            # the mesh frame belongs to the NetCDF frame just written (mesh_writer.py)
-            if getattr(self, "_mesh_out", None) is not None:
-                self._mesh_out.write(self.step_count)
+        """Execute one time step (_advance), after writing the NetCDF frame it precedes, and
+        write the metrics row of the state it reaches (metrics_log.py).  Before the first
+        step, a deck with Shifting.initialRelaxation is relaxed against the shift
+        (SolidStep._relax_initial_configuration), so that the frame at t = 0, the first
+        metrics row and the run start from the relaxed positions."""
+        if getattr(self, "relax_pending", False):
+            self.relax_pending = False
+            self._relax_initial_configuration(self._relaxation_writer())
+        log = getattr(self, "_metrics", None)
+        if log is not None and log.last_step < 0:
+            log.row()       # the state the run starts from, after the relaxation
+        if getattr(self, "_nc", None) is not None and self._frame_due():
+            self._write_trajectory_frame()
         self._advance()
+        if self.blast is not None and self.blast.vtk_interval is not None:
+            if self.step_count % self.blast.vtk_interval == 0:
+                self.blast.write_snapshot()
+        if log is not None and self.step_count % log.every == 0:
+            log.row()
 
     def get_constraint_data(self) -> List[Dict[str, Any]]:
         """Return the latest force and displacement for each constraint."""
@@ -317,7 +554,7 @@ class WarpSPHSolver(ss.SolidStep):
         )
         return float(self.ke_total.numpy()[0])
 
-    def energy_terms(self) -> Dict[str, Any]:
+    def energy_terms(self, gs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The tracked energies, in float64 and in the deck's units, for the balance that
         run_warp.py prints at the end of a run (console.EnergyBalance).  As in the Taichi
         solid budget (CODE_DESCRIPTION §7):
@@ -352,17 +589,20 @@ class WarpSPHSolver(ss.SolidStep):
         taken out) up to round-off.
 
         "instruments", (label, value) rows that are parts of a store and are not added
-        again: the damper-kick cross term inside LW, when the damper is sub-stepped."""
+        again: the damper-kick cross term inside LW, when the damper is sub-stepped.
+
+        KE, IE and PE come from global_sums(), formed on the device in float64; `gs` passes
+        sums already formed for the present state, so that they are not formed twice."""
         self._sync_energies()
-        m = self.m.numpy().astype(np.float64)
-        v = self.v.numpy().astype(np.float64)
+        if gs is None:
+            gs = self.global_sums()
         stores, inside, instr = {}, [], []
-        stores["KE kinetic"] = float(0.5 * np.sum(m * np.einsum("ij,ij->i", v, v)))
-        stores["IE internal"] = float(np.sum(m * self.e_int.numpy()))
+        stores["KE kinetic"] = gs["KE"]
+        stores["IE internal"] = gs["IE"]
         stores["HE hourglass damper"] = float(self.hourglass_energy)
         g = np.array([self.gravity[0], self.gravity[1], self.gravity[2]], dtype=np.float64)
         if np.any(g != 0.0):
-            stores["PE gravity"] = float(-(m * (self.x.numpy().astype(np.float64) @ g)).sum())
+            stores["PE gravity"] = float(-(gs["mx"] @ g))
         hgx = float(self._acc(self.hgx_acc)[0])
         stores["-LW integrator leftover"] = 0.0 - (float(self._acc(self.lw_acc)[0]) + hgx)
         if self.hg_sts:
@@ -390,7 +630,7 @@ class WarpSPHSolver(ss.SolidStep):
         se = wp.zeros(2, dtype=wp.float64, device=self.device)
         wp.launch(ss.elastic_energy_kernel, dim=self.num_particles, device=self.device,
                   inputs=[self.V, self.m, self.s, self.p, self.e_int, self.mu_max,
-                          self.mat_ids, self.matc, se])
+                          self.mat_ids, self.cm, self.cm_off[0], self.cm_off[2], self.hsv, self.frame0, self.dmg0, se])
         se_v, se_d = (float(x) for x in se.numpy())
         inside += [("recoverable elastic energy (SE)", se_v + se_d, 1),
                    ("volumetric, p^2 V / (2 K_unload)", se_v, 2),
@@ -404,7 +644,11 @@ class WarpSPHSolver(ss.SolidStep):
             ce, cd = self.mesh_contact_mgr.contact_energy()
             stores["CE contact spring energy"] = ce
             stores["CD contact damping dissipated"] = cd
-        order = ["KE", "IE", "HE", "WD", "CE", "CD", "PE", "-LW", "-W_BC", "-W_tool"]
+        if self.blast is not None:
+            wstore, blast_instr = self.blast.energy_terms()
+            stores["-W_blast work of explosive blast forces"] = wstore
+            instr.extend(blast_instr)
+        order = ["KE", "IE", "HE", "WD", "CE", "CD", "PE", "-LW", "-W_BC", "-W_tool", "-W_blast"]
         stores = {k: stores[k] for k in sorted(stores, key=lambda k: order.index(k.split()[0]))}
         out = {"stores": stores, "inside_ie": inside, "instruments": instr}
         # what the path counters say IE has gained: ie_pair + ie_ale - (WD taken out)
@@ -413,14 +657,49 @@ class WarpSPHSolver(ss.SolidStep):
             out["shell"] = self.shell_mgr.energy_terms()
         return out
 
+    def global_sums(self) -> Dict[str, Any]:
+        """The sums over the particles of the present state, formed in float64 on the device
+        (solid_step.global_sums_kernel) and read with one transfer: the mass "M", the first
+        moment "mx" = Sum m x, the linear momentum "P", "KE", "IE" = Sum m e, the angular
+        momentum about the origin "L_O" = Sum m x x v, and "mxx" = Sum m |x|^2.  In an
+        axisymmetric deck the masses are per radian (§6.12), and so are the sums.  The velocity
+        is the stored half-step velocity (§6.11)."""
+        if getattr(self, "_gs_acc", None) is None:
+            self._gs_acc = wp.zeros(ss.GS_NCOMP * ss.ACC_SLOTS, dtype=wp.float64, device=self.device)
+            self._gs_tot = wp.zeros(ss.GS_NCOMP, dtype=wp.float64, device=self.device)
+        self._gs_acc.zero_()
+        wp.launch(ss.global_sums_kernel, dim=self.num_particles, device=self.device,
+                  inputs=[self.m, self.x, self.v, self.e_int, self._gs_acc])
+        wp.launch(ss.acc_reduce_kernel, dim=ss.GS_NCOMP, device=self.device,
+                  inputs=[self._gs_acc, self._gs_tot])
+        t = self._gs_tot.numpy()
+        return {"M": float(t[0]), "mx": t[1:4].copy(), "P": t[4:7].copy(), "KE": float(t[7]),
+                "IE": float(t[8]), "L_O": t[9:12].copy(), "mxx": float(t[12])}
+
     @staticmethod
     def _acc(arr) -> np.ndarray:
         """The totals of a slotted float64 counter (ss.acc_slot), one per component."""
         return arr.numpy().reshape(-1, ss.ACC_SLOTS).sum(axis=1)
 
     def _sync_energies(self):
-        self.hourglass_energy = float(self.he_acc.numpy()[0])
+        self.hourglass_energy = float(self._acc(self.he_acc)[0])
         self.viscous_energy = float(self._acc(self.visc_acc)[0])
+
+    def gnog_work(self) -> float:
+        """The work Sum dt m v . ahat of the penalty acceleration of Hourglass.form "gnogA" over the
+        steps (gnog_apply_kernel), at the velocity before the kick.  No store of energy_terms books
+        it, so that it appears in the change of their total.  Zero with the rate damper."""
+        if getattr(self, "gnog_w_acc", None) is None:
+            return 0.0
+        return float(self._acc(self.gnog_w_acc)[0])
+
+    def ale_momentum_work(self) -> float:
+        """The work of the ALE transport of momentum (Shifting.aleMomentum), Sum dt m v . a_ALE
+        over the steps, banked with each step's own dt as the damper's work is: the kinetic energy that
+        the transport adds at first order in dt.  No store of energy_terms books it, so that it
+        appears in the change of their total (CODE_DESCRIPTION 7).  Zero without shifting or
+        without the key."""
+        return float(self._acc(self.ale_w_acc)[0])
 
     def get_stats(self) -> Dict[str, Any]:
         self._sync_energies()
@@ -477,7 +756,7 @@ class WarpSPHSolver(ss.SolidStep):
 
                 ep_max = float(self.eps_p.numpy().max()) if self.has_solids else 0.0
                 ep_str = f" | eps_p={ep_max:.4f}" if self.has_solids else ""
-                hg_str = f" | HE={self.hourglass_energy:.3e} (s={self.hg_current_stages})" if self.hourglass_alpha > 0.0 else ""
+                hg_str = f" | HE={self.hourglass_energy:.3e} (s={self.hg_current_stages})" if getattr(self, "hg_on", False) else ""
                 ve_str = f" | VE={self.viscous_energy:.3e}" if (self.viscosity > 0.0 or self.av_alpha > 0.0 or self.av_beta > 0.0) else ""
                 c_str = ""
                 if self.constraint_count > 0:

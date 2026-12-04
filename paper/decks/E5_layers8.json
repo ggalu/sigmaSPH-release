@@ -1,0 +1,169 @@
+# Variant deck of the CPC article (paper/README.md): written by
+#   python preprocessor/make_piekutowski_deck.py --layers 8 --out paper/decks/E5_layers8.json
+# The base deck data/scenes/27-00_hvi_3d_quarter_piekutowski_4-1291.json is the same generator at 8 layers.
+# ==============================================================================
+# Piekutowski (1996) shot 4-1291, 3D quarter model, 8 particle layers through the sheet
+# ==============================================================================
+# Example E5 of the CPC article. Written by preprocessor/make_piekutowski_deck.py, whose
+# docstring gives the sources, the materials and the differences from the experiment.
+#   Sphere: 2017-T4, diameter 9.53 mm, 6710 m/s along +x.
+#   Sheet: 6061-T6, 1.5494 mm thick, front face at x = 0, quarter disc of radius 40.0 mm.
+#   dx0 = 0.19367 mm; the sphere starts one support radius (0.5810 mm) before the sheet,
+#   so contact is at t = 0.0866 us; the run ends 28.8 us after contact,
+#   at the time of the last radiograph. Frames every 0.5 us of simulated time.
+#   The velocity-gradient correction is off, as on the aluminium quarter deck 06-03 that
+#   these numerics come from; the full correction was not tested on a fragmenting impact.
+#   No restart files: a quarter model with frames this dense would need tens of GB of
+#   restart data; the run is short enough to repeat.
+# Unit system: mm, ms, GPa (density in kg/mm^3, velocity in mm/ms = m/s).
+# ==============================================================================
+{
+  "Domain": {
+    "particleRadius": 0.09683749999999999,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": false,
+    "symmetryPlanes": "yz",
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.0288866,
+    "maxSteps": 2000000,
+    "stepsPerRenderUpdate": 1,
+    "pairSoundSpeed": "off"
+  },
+  "Erosion": {
+    "mode": "cap",
+    "minVolumeRatio": 0.3,
+    "maxVolumeRatio": 1.5
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false,
+    "bulkViscosity": {
+      "quadratic": 1.5,
+      "lengthScale": "dx0"
+    },
+    "artificialViscosity": {
+      "alpha": 0.1,
+      "beta": 0.0
+    }
+  },
+  "Materials": [
+    {
+      "name": "sphere",
+      "library": "al2017_t4"
+    },
+    {
+      "name": "sheet",
+      "library": "aluminium",
+      "eos": {
+        "type": "mie_gruneisen",
+        "c0": 5328.0,
+        "s": 1.34,
+        "gamma0": 2.0
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Diffusion": {
+    "delta": 0.1,
+    "pairs": "sameMaterial"
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.005,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.0005,
+    "colorField": "pressure"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "sphere",
+      "start": [
+        -10.014187499999998,
+        0.09683749999999999,
+        0.09683749999999999
+      ],
+      "end": [
+        -0.5808313249999995,
+        4.765193675,
+        4.765193675
+      ],
+      "velocity": [
+        6710.0,
+        0.0,
+        0.0
+      ],
+      "density": 2.79e-06,
+      "color": [
+        210,
+        120,
+        60
+      ],
+      "shape": {
+        "type": "sphere",
+        "radius": 4.765,
+        "center": [
+          -5.346024999999999,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "objectId": 1,
+      "material": "sheet",
+      "start": [
+        0.09683749999999999,
+        0.09683749999999999,
+        0.09683749999999999
+      ],
+      "end": [
+        1.452756175,
+        40.000193675,
+        40.000193675
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 2.7e-06,
+      "color": [
+        160,
+        160,
+        175
+      ],
+      "shape": {
+        "type": "cylinder",
+        "radius": 40.0,
+        "axis": "x",
+        "center": [
+          0.7746999999999999,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ]
+}

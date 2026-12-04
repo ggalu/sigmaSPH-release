@@ -15,4 +15,5 @@ dependencies:
       - scipy==1.18.1
       - matplotlib==3.11.2
       - netCDF4==1.7.4
-      - shapely==2.1.2          # preprocessor2D/preprocessor_particle_generator.py
+      # tools/render_ovito.py (added 2026-11-20); brings PySide6 and traits
+      - ovito==3.15.4

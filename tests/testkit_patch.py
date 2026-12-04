@@ -24,7 +24,16 @@ for p in (_SRC_DIR, _TESTS_DIR):
         sys.path.insert(0, p)
 
 from warp_sph.scene_loader import SceneData
-from warp_sph.materials import MaterialRecord, EOS_LINEAR, EOS_TAIT, PLASTICITY_NONE, PLASTICITY_LINEAR, PLASTICITY_JOHNSON_COOK
+from warp_sph.materials import (
+    MaterialRecord,
+    EOS_LINEAR,
+    EOS_TAIT,
+    EOS_FOAM_PLASTICITY,
+    PLASTICITY_NONE,
+    PLASTICITY_LINEAR,
+    PLASTICITY_JOHNSON_COOK,
+    PLASTICITY_FOAM_PLASTICITY,
+)
 from warp_sph.solver import WarpSPHSolver
 
 
@@ -38,6 +47,7 @@ def make_kernel_cell_patch(
     hardening_modulus: float = 0.0,
     plasticity_model: str = "none",
     jc_params: Optional[Dict[str, float]] = None,
+    fp_params: Optional[Dict[str, float]] = None,
     eos_type: str = "linear",
     c0: float = 100.0,
     gamma_eos: float = 1.0,
@@ -55,24 +65,26 @@ def make_kernel_cell_patch(
         X0: Initial reference positions of all particles (N, 3)
     """
     k = (patch_cells - 1) // 2
-    # Place probe particle (0, 0) first at index 0
-    grid_coords = [(0, 0)]
-    for iy in range(-k, k + 1):
-        for ix in range(-k, k + 1):
-            if ix == 0 and iy == 0:
-                continue
-            grid_coords.append((ix, iy))
+    # Place probe particle (0, 0, 0) first at index 0
+    grid_coords = [(0, 0, 0)]
+    z_range = range(-k, k + 1) if dim_mode == 0 else (0,)
+    for iz in z_range:
+        for iy in range(-k, k + 1):
+            for ix in range(-k, k + 1):
+                if ix == 0 and iy == 0 and iz == 0:
+                    continue
+                grid_coords.append((ix, iy, iz))
 
     n_p = len(grid_coords)
     pts = np.zeros((n_p, 3), dtype=np.float32)
     rim_mask = np.zeros(n_p, dtype=bool)
 
-    for idx, (ix, iy) in enumerate(grid_coords):
+    for idx, (ix, iy, iz) in enumerate(grid_coords):
         pts[idx, 0] = ix * dx0
         pts[idx, 1] = iy * dx0
-        pts[idx, 2] = 0.0
+        pts[idx, 2] = iz * dx0
         # Particles on the boundary rim (distance >= k-1 in grid units)
-        if abs(ix) >= k - 1 or abs(iy) >= k - 1:
+        if abs(ix) >= k - 1 or abs(iy) >= k - 1 or (dim_mode == 0 and abs(iz) >= k - 1):
             rim_mask[idx] = True
 
     probe_idx = 0
@@ -106,6 +118,16 @@ def make_kernel_cell_patch(
             plast_params[6] = float(p.get("Tm", 1793.15))
             plast_params[7] = float(p.get("m", 1.0))
             plast_params[8] = float(p.get("Cp", 500.0))
+        elif plasticity_model == "foam_plasticity":
+            from warp_sph.material_cards import derive_foam_plasticity
+            fp = derive_foam_plasticity(fp_params or {})
+            eos_code = EOS_FOAM_PLASTICITY
+            plast_code = PLASTICITY_FOAM_PLASTICITY
+            c0 = math.sqrt(K / density0)
+            eos_params[0] = float(c0)
+            for i_, key in enumerate(("phi", "A0", "A1", "A2", "B0", "B1", "B2", "beta", "p0")):
+                eos_params[3 + i_] = float(fp[key])
+            eos_params[12] = float(K)
 
         mat_record = MaterialRecord(
             name="patch_mat",

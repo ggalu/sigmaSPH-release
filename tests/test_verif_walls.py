@@ -10,7 +10,7 @@ Placing the particle moved it without work, and a row held against a wall by the
 it was kicked into the wall at every step and bounced, so that a share c^2 of the integrator's
 leftover returned to the body as real energy. The elastic block of the stage below rebounded at
 0.697, 0.612, 0.574 and 0.555 m/s at CFL 0.3, 0.15, 0.075 and 0.0375 with c = 0.5, and the dam
-break at c = 0 broke down at CFL 0.3 (reports/integrator_leftover_2026-10-18.md, TODO item 49).
+break at c = 0 broke down at CFL 0.3 (reports/cutting_contact_investigations_2026-10.md (Part III), TODO item 49).
 The walls are now an inward static box built by `mesh_contact.wall_box_spec`, with
 `wallModel: "particles"`: its faces stand half a spacing outside the old planes, so that the
 particle centres stop where the old walls held them. This module checks three statements.
@@ -29,7 +29,7 @@ particle centres stop where the old walls held them. This module checks three st
 
 What it does not establish: agreement with the Taichi solver, whose walls are the removed planes;
 the comparison of every deck with walls before and after the change is in
-reports/mesh_boundary_stage6_2026-10-18.md.
+reports/mesh_boundary_investigations_2026-10.md (Part VII).
 """
 import os
 import sys

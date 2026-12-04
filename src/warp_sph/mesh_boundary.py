@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 Boundary particles behind a triangle mesh (stages 1 to 4 of
-reports/PLAN_mesh_wall_boundary_2026-10-18.md, TODO item 49).
+reports/mesh_boundary_investigations_2026-10.md (Part I), TODO item 49).
 
 A wall that gives the particles in front of it no kernel support beyond its surface makes the
 contact line read as a free surface: the line crowds and, on the dam break above CFL 0.15,
-oscillates in a two-step mode along the face (reports/wall_contact_line_2026-10-18.md). The
+oscillates in a two-step mode along the face (reports/mesh_boundary_investigations_2026-10.md (Part VIII)). The
 remedy planned is the generalised wall condition of Adami, Hu and Adams (2012): particles
 sampled behind the surface, moving with the body, with a stress and a velocity extrapolated
 from the material in front of it. This module samples them (stage 1, `sample_boundary`) and
@@ -85,13 +85,13 @@ work counter (kinematic, W_tool) then reads as it reads the penalty reaction. A 
 v_w = a_w = 0, and its reaction is not summed.
 """
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 import warp as wp
 
-from .solid_step import (NB_SHIFT, NB_MASK, BndArgs, dev_transmitted, eye33, kern_W, mir_c,
-                         mir_cm, mir_on, qw, zero33)
+from .solid_step import (NB_SHIFT, NB_MASK, NB_ROW, BndArgs, dev_transmitted, eye33, kern_W,
+                         mir_c, mir_cm, mir_on, nbr_put, qw, zero33)
 
 
 @wp.kernel
@@ -202,54 +202,64 @@ def sample_boundary(mesh: wp.Mesh, points: np.ndarray, origin, dx0: float, h: fl
 
 def _make_bnd_count_kernel(C):
     MMASK = C["MMASK"]
+    VARH = C.get("VARH", 0)
 
     @wp.kernel(enable_backward=False, module="unique")
     def bnd_count_kernel(bgrid: wp.uint64, x: wp.array(dtype=wp.vec3), xb: wp.array(dtype=wp.vec3),
-                         h: float, cnt: wp.array(dtype=int)):
-        """Number of boundary entries (b, image) of each material particle."""
+                         h: float, h_p: wp.array(dtype=float), cnt: wp.array(dtype=wp.int64)):
+        """Number of boundary entries (b, image) of each material particle.  The boundary
+        particles have the one h they are laid at; with VARH the pair is r < (h_i + h)/2."""
         i = wp.tid()
         xi = x[i]
+        hb = h
+        if wp.static(VARH != 0):
+            hb = 0.5 * (h_p[i] + h)
         c = int(0)
         for mir in range(4):
             do_loop = int(1)
             qp = xi
             if mir >= 1:
-                do_loop = mir_on(xi, mir, MMASK, h)
+                do_loop = mir_on(xi, mir, MMASK, hb)
                 qp = mir_c(xi, mir)
             if do_loop != 0:
-                q = wp.hash_grid_query(bgrid, qp, h)
+                q = wp.hash_grid_query(bgrid, qp, hb)
                 b = int(0)
                 while wp.hash_grid_query_next(q, b):
-                    if wp.length(xi - mir_c(xb[b], mir)) < h:
+                    if wp.length(xi - mir_c(xb[b], mir)) < hb:
                         c += 1
-        cnt[i] = c
+        cnt[i] = wp.int64(c)
 
     return bnd_count_kernel
 
 
 def _make_bnd_fill_kernel(C):
     MMASK = C["MMASK"]
+    VARH = C.get("VARH", 0)
 
     @wp.kernel(enable_backward=False, module="unique")
     def bnd_fill_kernel(bgrid: wp.uint64, x: wp.array(dtype=wp.vec3), xb: wp.array(dtype=wp.vec3),
-                        h: float, bstart: wp.array(dtype=int), bnbr: wp.array(dtype=int)):
+                        h: float, h_p: wp.array(dtype=float), bstart: wp.array(dtype=wp.int64),
+                        bnbr: wp.array2d(dtype=int)):
         """The entries themselves, at bstart[i]."""
         i = wp.tid()
         xi = x[i]
+        hb = h
+        if wp.static(VARH != 0):
+            hb = 0.5 * (h_p[i] + h)
         c = bstart[i]
         for mir in range(4):
             do_loop = int(1)
             qp = xi
             if mir >= 1:
-                do_loop = mir_on(xi, mir, MMASK, h)
+                do_loop = mir_on(xi, mir, MMASK, hb)
                 qp = mir_c(xi, mir)
             if do_loop != 0:
-                q = wp.hash_grid_query(bgrid, qp, h)
+                q = wp.hash_grid_query(bgrid, qp, hb)
                 b = int(0)
                 while wp.hash_grid_query_next(q, b):
-                    if wp.length(xi - mir_c(xb[b], mir)) < h:
-                        bnbr[c] = b | (mir << NB_SHIFT)
-                        c += 1
+                    if wp.length(xi - mir_c(xb[b], mir)) < hb:
+                        nbr_put(bnbr, c, b | (mir << NB_SHIFT))
+                        c += wp.int64(1)
 
     return bnd_fill_kernel
 
@@ -270,7 +280,8 @@ def _make_extrapolate_kernel(C):
         q_visc: wp.array(dtype=float),
         damage_t: wp.array(dtype=float),
         mat_id: wp.array(dtype=int),
-        matc: wp.array2d(dtype=float),
+        cm: wp.array2d(dtype=float),
+        off_dmg: int,
         xb: wp.array(dtype=wp.vec3),
         nb: wp.array(dtype=wp.vec3),
         vw: wp.array(dtype=wp.vec3),
@@ -309,7 +320,7 @@ def _make_extrapolate_kernel(C):
                     d = wp.length(r)
                     if d < h:
                         wW = qw(V[f], yf, DIM, r_min) * kern_W(d, h, DIM)
-                        sf = dev_transmitted(s[f], pressure[f], damage_t[f], matc, mat_id[f])
+                        sf = dev_transmitted(s[f], pressure[f], damage_t[f], cm, mat_id[f], off_dmg)
                         sf = sf - (pressure[f] + q_visc[f]) * eye33()
                         rho_f = m[f] / V[f]
                         S = S + wW
@@ -393,7 +404,7 @@ class BoundaryParticles:
     the output and the reductions never see it."""
 
     def __init__(self, bodies: List, origin, dx0: float, h: float, dim_mode: int, mmask: int,
-                 device):
+                 device, var_h: bool = False):
         self.device = device
         self.h = h
         xs, ns, vols, ids = [], [], [], []
@@ -456,13 +467,14 @@ class BoundaryParticles:
         self.grid = wp.HashGrid(dim_x=dims[0], dim_y=dims[1], dim_z=dims[2], device=device)
         self.grid.build(points=self.xb, radius=h)
 
-        C = dict(DIM=dim_mode, MMASK=mmask)
+        C = dict(DIM=dim_mode, MMASK=mmask, VARH=int(var_h))
         self.count_kernel = _make_bnd_count_kernel(C)
         self.fill_kernel = _make_bnd_fill_kernel(C)
         self.extrapolate_kernel = _make_extrapolate_kernel(C)
         self.bcnt = None
         self.bstart = None
-        self.bnbr = wp.empty(1024, dtype=int, device=device)
+        self.bnbr = wp.empty((1, NB_ROW), dtype=int, device=device)
+        self._h_dummy = wp.zeros(1, dtype=float, device=device)
         self.meshes = [b.mesh for b in bodies if b.wall_model == "particles"]
         # [0] particles found behind a surface, summed over the steps; [1] in the last step
         self.crossed = wp.zeros(2, dtype=int, device=device)
@@ -470,7 +482,7 @@ class BoundaryParticles:
     def args(self) -> BndArgs:
         """The struct the neighbour passes read (solid_step.BndArgs)."""
         a = BndArgs()
-        a.bstart = self.bstart if self.bstart is not None else wp.zeros(1, dtype=int, device=self.device)
+        a.bstart = self.bstart if self.bstart is not None else wp.zeros(1, dtype=wp.int64, device=self.device)
         a.bnbr = self.bnbr
         a.xb = self.xb
         a.Vb = self.Vb
@@ -523,30 +535,40 @@ class BoundaryParticles:
         c = self.crossed.numpy()
         return int(c[0]), int(c[1])
 
-    def build_lists(self, x: wp.array):
-        """The material's list of boundary neighbours for the positions x (CSR)."""
+    def build_lists(self, x: wp.array, h_p: Optional[wp.array] = None):
+        """The material's list of boundary neighbours for the positions x (CSR), with the
+        material's smoothing lengths h_p, which the kernels read only when var_h was set."""
         N = x.shape[0]
+        if h_p is None:
+            h_p = self._h_dummy
         dev = self.device
         if self.bcnt is None or self.bcnt.shape[0] != N:
-            self.bcnt = wp.zeros(N + 1, dtype=int, device=dev)
-            self.bstart = wp.zeros(N + 1, dtype=int, device=dev)
+            self.bcnt = wp.zeros(N + 1, dtype=wp.int64, device=dev)
+            self.bstart = wp.zeros(N + 1, dtype=wp.int64, device=dev)
         wp.launch(self.count_kernel, dim=N, device=dev,
-                  inputs=[self.grid.id, x, self.xb, self.h, self.bcnt])
+                  inputs=[self.grid.id, x, self.xb, self.h, h_p, self.bcnt])
         wp.utils.array_scan(self.bcnt, self.bstart, inclusive=False)
         n_ent = int(self.bstart[N:].numpy()[0]) if N else 0
-        if n_ent > self.bnbr.shape[0]:
-            self.bnbr = wp.empty(int(1.25 * n_ent) + 1024, dtype=int, device=dev)
+        # the row-major entry array, as in solid_step: rows of NB_ROW entries, no cap below
+        # the 2^31 rows Warp allows
+        if n_ent >= self.bnbr.shape[0] * NB_ROW:
+            rows = int(1.25 * n_ent) // NB_ROW + 1
+            if rows >= (1 << 31):
+                raise ValueError(f"{n_ent} boundary entries: beyond the 2^51 entries the "
+                                 "row-major list holds; this deck is beyond the solver")
+            self.bnbr = wp.empty((rows, NB_ROW), dtype=int, device=dev)
         wp.launch(self.fill_kernel, dim=N, device=dev,
-                  inputs=[self.grid.id, x, self.xb, self.h, self.bstart, self.bnbr])
+                  inputs=[self.grid.id, x, self.xb, self.h, h_p, self.bstart, self.bnbr])
         return n_ent
 
-    def extrapolate(self, grid_id, x, v, V, m, s, p, q_visc, damage_t, mat_id, matc, gravity,
-                    r_min: float):
+    def extrapolate(self, grid_id, x, v, V, m, s, p, q_visc, damage_t, mat_id, cm, off_dmg,
+                    gravity, r_min: float):
         """The fields of the boundary particles, from the material state and its hash grid,
-        which must have been built on x."""
+        which must have been built on x.  cm is the material table, off_dmg the first column of
+        its damage slice (constitutive/registry.py: material_table)."""
         if self.n == 0:
             return
         wp.launch(self.extrapolate_kernel, dim=self.n, device=self.device,
-                  inputs=[grid_id, x, v, V, m, s, p, q_visc, damage_t, mat_id, matc, self.xb,
+                  inputs=[grid_id, x, v, V, m, s, p, q_visc, damage_t, mat_id, cm, off_dmg, self.xb,
                           self.nb, self.vw, self.aw, gravity, self.h, r_min,
                           self.S, self.sig, self.v, self.rho])

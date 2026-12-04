@@ -39,7 +39,7 @@ class TestConstitutiveJ2Cyclic(unittest.TestCase):
         self.sigma_y0 = 300.0e6
         self.H = 2.0e9  # Hardening modulus (2 GPa)
 
-        self.matc = pack_material_constants(
+        self.cm = pack_material_constants(
             density0=self.rho0,
             E=self.E,
             nu=self.nu,
@@ -51,7 +51,7 @@ class TestConstitutiveJ2Cyclic(unittest.TestCase):
 
     def test_monotonic_tension_and_linear_hardening(self):
         """Verify elastic slope, yield threshold, and linear hardening sigma_y(eps_p)."""
-        driver = ConstitutiveDriver(self.matc, num_points=1)
+        driver = ConstitutiveDriver(self.cm, num_points=1)
         strain_rate = 100.0  # s^-1
         dt = 1.0e-5          # 0.1% strain per step
 
@@ -92,7 +92,7 @@ class TestConstitutiveJ2Cyclic(unittest.TestCase):
         Verify reverse yielding under cyclic loading:
         Under isotropic hardening, the elastic unloading diameter is 2 * sigma_y(eps_p).
         """
-        driver = ConstitutiveDriver(self.matc, num_points=1)
+        driver = ConstitutiveDriver(self.cm, num_points=1)
         strain_rate = 100.0  # s^-1
         dt = 1.0e-5
 
@@ -136,7 +136,7 @@ class TestConstitutiveJ2Cyclic(unittest.TestCase):
 
     def test_pure_shear_cyclic(self):
         """Verify cyclic pure shear loop L_xy = +gamma_dot -> -gamma_dot."""
-        driver = ConstitutiveDriver(self.matc, num_points=1)
+        driver = ConstitutiveDriver(self.cm, num_points=1)
         shear_rate = 100.0  # s^-1
         dt = 1.0e-5
 

@@ -296,9 +296,16 @@ class ShellBody:
             nlat = int(geom_spec.get("num_latitudes", 16))
             nlon = int(geom_spec.get("num_longitudes", 24))
             verts_np, faces_np = create_sphere_mesh(radius=r, center=c, num_latitudes=nlat, num_longitudes=nlon)
-        elif "file" in geom_spec or "path" in geom_spec:
-            path = geom_spec.get("file", geom_spec.get("path"))
-            verts_np, faces_np = load_obj_mesh(path)
+        elif "file" in geom_spec or "path" in geom_spec or "mesh_file" in geom_spec:
+            path = geom_spec.get("file", geom_spec.get("path", geom_spec.get("mesh_file")))
+            p = Path(path)
+            if not p.is_absolute() and not p.exists():
+                cwd = Path.cwd().resolve()
+                for base in list(cwd.parents):
+                    if (base / p).exists():
+                        p = (base / p).resolve()
+                        break
+            verts_np, faces_np = load_obj_mesh(p)
         elif "vertices" in spec and "faces" in spec:
             verts_np = np.asarray(spec["vertices"], dtype=np.float32)
             faces_np = np.asarray(spec["faces"], dtype=np.int32).flatten()

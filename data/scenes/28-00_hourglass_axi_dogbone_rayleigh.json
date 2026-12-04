@@ -1,0 +1,139 @@
+# ==============================================================================
+# Axisymmetric round-bar dogbone in tension, hourglass damper in the Rayleigh form
+# ==============================================================================
+# Purpose: the convergence study of Section 5.3 of Ganzenmueller, "Hourglass control for
+#          solid SPH-ALE" (CMAME, revision 1). A round tensile bar of stainless steel with
+#          Johnson-Cook viscoplasticity is pulled by both heads until it necks and separates.
+#          The transit-averaged grip force against the grip displacement converges under
+#          refinement to the mesh-converged LS-DYNA solution of the paper. Force and grip
+#          displacement are recorded every step to the constraints CSV
+#          (tools/plot_force_displacement.py, tools/dogbone_convergence.py).
+#
+# Physical configuration:
+#   - Body: head diameter 10 mm, gauge diameter 6 mm, fillet radius 20.36 mm, total length
+#     40 mm, written as the meridional half-section of an axisymmetric deck (`dogboneaxi`).
+#   - Material: library `stainless_steel` (Johnson-Cook strength A = 0.31 GPa, B = 1.0 GPa,
+#     n = 0.65, C = 0.02, adiabatic heating and thermal softening); no damage model.
+#   - Loading: each head (|x| >= 10 mm) is pulled outwards by 10 mm along the smoothstep ramp
+#     s(t/0.9 ms); the run stops at 0.5 ms, when each grip has moved 5.83 mm, after the
+#     separation of the bar.
+#   - Discretisation: dx0 = 0.2 mm (particleRadius 0.1), h = 3 dx0. The paper's levels
+#     0.1, 0.05 and 0.025 mm differ from this deck only in particleRadius and in the block's
+#     axis offset start[1] = particleRadius.
+#   - Stabilisers: corrected velocity gradient, particle shifting (Colle), density diffusion
+#     delta = 0.1, hourglass damper alpha = 4 in the Rayleigh form, integrated by one
+#     backward Euler step at the start of each time step. The rate form of the paper is
+#     "form": "rate" with "integrator": "explicit"; alpha = 0 switches the damper off, and
+#     "Shifting": {"enabled": false} the shifting (Section 5.2 of the paper).
+#   - Unit system: mm, GPa, ms (density in kg/mm^3, velocity in mm/ms = m/s).
+# ==============================================================================
+{
+  "Domain": {
+    "particleRadius": 0.1,
+    "supportRadiusFactor": 6.0,     # h = 3 dx0, fixed across the resolution study
+    "axisymmetric": true,           # (x, r) half-plane revolved about the x axis
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.5,                # grips have moved 5.83 mm each by then (ramp below)
+    "maxSteps": 400000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": "full"
+  },
+  "Materials": [
+    {
+      "name": "specimen",
+      "library": "stainless_steel" #,   # JC strength A 0.31, B 1.0 GPa, n 0.65, C 0.02
+      #"damage": {
+      #  "model": "johnson_cook",      # DAM004: JC initiation + regularised softening
+      #  "D1": 0.05,                   # eps_f = [D1 + D2 exp(D3 eta)]
+      #  "D2": 3.44,                   #         x [1 + D4 ln eps_dot*] [1 + D5 T*]
+      #  "D3": -2.12,                  # eps_f(eta = 1/3) = 1.75, eps_f(0.6) = 1.01
+      #  "D4": 0.002,
+      #  "D5": 0.61,
+      #  "failureDisplacement": 0.1    # u_f [mm]: plastic opening from D = 0 to D = 1
+      #}
+    }
+  ],
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0],
+    "rampTime": 0.9                 # smoothstep ramp of the grip displacement, then hold
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true              # also carries omega and D with a shifted particle
+  },
+  "Hourglass": {
+    "alpha": 4.0,
+    "form": "rayleigh",
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "start",
+      "count": "lattice",
+      "integrator": "implicit"
+    }
+  },
+  "Output": {
+    "netcdf": false,
+    "constraints": true,
+    "constraintsInterval": 1,       # every step, for a smooth force-displacement curve
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "damage",         # D; jcOmega shows the initiation accumulator
+    "cameraMode": "front"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "start": [0, 0.1, 0.0],         # start[1] = particleRadius: innermost ring at r = dx0/2
+      "end": [40.0, 40.0, 0.05],
+      "translation": [-20, 0.0, 0.0], # centres the bar on x = 0
+      "scale": [1, 1, 1],
+      "velocity": [0.0, 0.0, 0.0],
+      "density": 7.9e-06,
+      "color": [200, 120, 60],
+      "shape": {
+        "type": "dogboneaxi",
+        "tabWidth": 10.0,             # head diameter [mm]
+        "tabHeight": 3.6,
+        "gaugeWidth": 6,              # gauge diameter [mm]: A0 = 28.27 mm^2
+        "radius": 20.36               # fillet radius [mm]
+      },
+      "material": "specimen"
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "left",                 # left head, pulled -10 mm over rampTime
+      "region": [[-20, 0, -1.0], [-10, 20, 1.0]],
+      "components": "xy",
+      "displacement": [-10.0, 0.0, 0.0]
+    },
+    {
+      "name": "right",                # right head, pulled +10 mm over rampTime
+      "region": [[10.0, 0.0, -1.0], [20, 20.0, 1.0]],
+      "components": "xy",
+      "displacement": [10.0, 0.0, 0.0]
+    }
+  ]
+}

@@ -31,6 +31,84 @@ import warp as wp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from testkit import make_solver, interior_mask
+import warp_sph.solid_step as ss
+from warp_sph.constitutive import (
+    ustrength_elastic,
+    ustrength_linear,
+    ustrength_johnson_cook,
+    ustrength_hjc,
+    frob2,
+)
+from warp_sph.constitutive import registry
+
+# every table of this test is packed at the offsets of a deck with every model
+OFF_ST = wp.constant(registry.table_offsets()[0]["strength"])
+
+
+def _table(row):
+    _, rows = registry.pack_material_table([row], every_model=True)
+    return wp.array(np.array(rows, np.float32), dtype=float, device="cuda:0")
+
+
+
+def _hsv():
+    """The history array of the §3 signature; the strength models declare no history, so its
+    values are not read."""
+    return wp.zeros((5, 1), dtype=float, device="cuda:0")
+
+
+@wp.kernel
+def eval_ustrength_linear_kernel(
+    dt: float,
+    s_trial: wp.mat33,
+    eps_p: float,
+    damage: float,
+    cm: wp.array2d(dtype=float),
+    hsv: wp.array2d(dtype=float),
+    out_s: wp.array(dtype=wp.mat33),
+    out_deps: wp.array(dtype=float),
+):
+    s_new, d_prod = ustrength_linear(dt, s_trial, eps_p, damage, 0.0, 0.0, 0.0, 0.0, 1.0, cm, 0, OFF_ST,
+                                    hsv, 0, 0)
+    out_s[0] = s_new
+    out_deps[0] = d_prod
+
+
+@wp.kernel
+def eval_ustrength_jc_kernel(
+    dt: float,
+    s_trial: wp.mat33,
+    eps_p: float,
+    damage: float,
+    temp: float,
+    cm: wp.array2d(dtype=float),
+    hsv: wp.array2d(dtype=float),
+    out_s: wp.array(dtype=wp.mat33),
+    out_deps: wp.array(dtype=float),
+):
+    s_new, d_prod = ustrength_johnson_cook(dt, s_trial, eps_p, damage, 0.0, temp, 0.0, 0.0, 1.0, cm, 0, OFF_ST,
+                                    hsv, 0, 0)
+    out_s[0] = s_new
+    out_deps[0] = d_prod
+
+
+@wp.kernel
+def eval_ustrength_hjc_kernel(
+    dt: float,
+    s_trial: wp.mat33,
+    eps_p: float,
+    damage: float,
+    p_prev: float,
+    dot_eps_dev: float,
+    cm: wp.array2d(dtype=float),
+    hsv: wp.array2d(dtype=float),
+    out_s: wp.array(dtype=wp.mat33),
+    out_deps: wp.array(dtype=float),
+):
+    s_new, d_prod = ustrength_hjc(dt, s_trial, eps_p, damage, 0.0, 0.0, p_prev, dot_eps_dev, 1.0, cm, 0, OFF_ST,
+                                    hsv, 0, 0)
+    out_s[0] = s_new
+    out_deps[0] = d_prod
 
 
 class TestPlasticityReturn(unittest.TestCase):
@@ -180,6 +258,105 @@ class TestPlasticityReturn(unittest.TestCase):
             measured_vm, jc_flow_stress, delta=0.02 * A,
             msg=f"Von Mises stress {measured_vm:.4e} did not converge to JC flow stress {jc_flow_stress:.4e}"
         )
+
+    def test_linear_j2_yield_strain_tangent_ratio(self):
+        """Verify parsing and derivation of yieldStrain and tangentModulusRatio."""
+        from warp_sph.materials import parse_material
+        entry = {
+            "name": "mat_strain",
+            "density0": 1000.0,
+            "strength": {
+                "type": "hypoElastic",
+                "youngsModulus": 1.0e7,
+                "poissonRatio": 0.3,
+                "plasticity": {
+                    "yieldStrain": 0.02,
+                    "tangentModulusRatio": 0.5,
+                }
+            }
+        }
+        rec = parse_material(entry, 0)
+        # sigma_y0 = E * yieldStrain = 1e7 * 0.02 = 2e5
+        self.assertAlmostEqual(rec.plasticity_params[0], 2.0e5)
+        # H = E * r / (1 - r) = 1e7 * 0.5 / 0.5 = 1e7
+        self.assertAlmostEqual(rec.plasticity_params[1], 1.0e7)
+
+
+    def test_ustrength_linear_subroutine(self):
+        """Direct test of ustrength_linear subroutine in a small kernel against analytical values."""
+        G = 3.846e6
+        sy0 = 2.0e5
+        H = 5.0e5
+        row_ = {}
+        row_["k_strength"] = 1
+        row_["G"] = G
+        row_["A"] = sy0
+        row_["B"] = H
+        cm = _table(row_)
+        out_s = wp.zeros(1, dtype=wp.mat33, device="cuda:0")
+        out_deps = wp.zeros(1, dtype=float, device="cuda:0")
+
+        # 1. Sub-yield trial stress (tau = 80 kPa -> vm = sqrt(3)*80k ~ 138.56 kPa < 200 kPa)
+        tau = 80.0e3
+        s_sub = wp.mat33(0.0, tau, 0.0, tau, 0.0, 0.0, 0.0, 0.0, 0.0)
+        wp.launch(eval_ustrength_linear_kernel, dim=1, inputs=[1.0e-4, s_sub, 0.0, 0.0, cm, _hsv(), out_s, out_deps], device="cuda:0")
+        self.assertEqual(out_deps.numpy()[0], 0.0)
+        self.assertAlmostEqual(float(out_s.numpy()[0, 0, 1]), tau, places=2)
+
+        # 2. Super-yield trial stress (tau = 200 kPa -> vm = sqrt(3)*200k ~ 346.41 kPa > 200 kPa)
+        tau_super = 200.0e3
+        s_sup = wp.mat33(0.0, tau_super, 0.0, tau_super, 0.0, 0.0, 0.0, 0.0, 0.0)
+        vm_trial = math.sqrt(3.0) * tau_super
+        expected_deps = (vm_trial - sy0) / (3.0 * G + H)
+        expected_flow_stress = sy0 + H * expected_deps
+        wp.launch(eval_ustrength_linear_kernel, dim=1, inputs=[1.0e-4, s_sup, 0.0, 0.0, cm, _hsv(), out_s, out_deps], device="cuda:0")
+        measured_deps = out_deps.numpy()[0]
+        self.assertAlmostEqual(measured_deps / expected_deps, 1.0, places=4)
+        s_res = out_s.numpy()[0]
+        measured_vm = math.sqrt(1.5 * np.sum(s_res * s_res))
+        self.assertAlmostEqual(measured_vm / expected_flow_stress, 1.0, places=4)
+
+    def test_ustrength_jc_subroutine(self):
+        """Direct test of ustrength_johnson_cook subroutine in a small kernel."""
+        G = 27.0e9
+        A = 350.0e6
+        B = 400.0e6
+        n = 0.35
+        C = 0.014
+        eps0 = 1.0
+        T0 = 293.0
+        Tm = 1793.0
+        m = 1.0
+
+        row_ = {}
+        row_["k_strength"] = 2
+        row_["G"] = G
+        row_["A"] = A
+        row_["B"] = B
+        row_["N"] = n
+        row_["C"] = C
+        row_["EPS0"] = eps0
+        row_["T0"] = T0
+        row_["Tm"] = Tm
+        row_["M"] = m
+
+        cm = _table(row_)
+        out_s = wp.zeros(1, dtype=wp.mat33, device="cuda:0")
+        out_deps = wp.zeros(1, dtype=float, device="cuda:0")
+
+        # Super-yield trial stress vm_trial = 2.0 * A
+        tau = (2.0 * A) / math.sqrt(3.0)
+        s_sup = wp.mat33(0.0, tau, 0.0, tau, 0.0, 0.0, 0.0, 0.0, 0.0)
+        dt = 1.0e-5
+        wp.launch(eval_ustrength_jc_kernel, dim=1, inputs=[dt, s_sup, 0.0, 0.0, T0, cm, _hsv(), out_s, out_deps], device="cuda:0")
+        d_p = out_deps.numpy()[0]
+        self.assertGreater(d_p, 0.0)
+
+        # Residual verification: vm_trial - 3*G*d_p == sigma_y(d_p)
+        vm_trial = 2.0 * A
+        sig_y = (A + B * (d_p ** n)) * (1.0 + C * math.log(max(1.0, d_p / dt / eps0)))
+        sig_ret = vm_trial - 3.0 * G * d_p
+        self.assertAlmostEqual(sig_ret / sig_y, 1.0, places=3)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,9 @@ Interactive viewer for sigmaSPH simulations, on Warp's own OpenGL renderer
 
 Supports 2D, axisymmetric (with the optional mirror image across the axis y = 0) and 3D
 scenes. Particles are coloured by plastic strain, von Mises stress, pressure, velocity
-magnitude, damage, or the Grady-Kipp tensile damage damage_t. The colours are computed on the GPU from a 256-entry table
+magnitude, temperature, or any scalar entry of the material models that has an output name
+(constitutive/registry.py: damage, damage_t, jc_omega, porosity, ...), on a deck whose models
+declare it. The colours are computed on the GPU from a 256-entry table
 sampled once from a matplotlib colour map, and the positions go to the renderer's
 vertex buffer without passing through the host.
 
@@ -24,6 +26,10 @@ Controls (shown in the window):
     T          shell bodies: wireframe only / filled surface as well
     + / -      larger / smaller points
     ] / [      more / fewer solver steps per frame
+    V / Shift+V  next / previous view: front (+z), back, top (+y), bottom, left (-x),
+               right (+x), and the eight isometric views from the corners of the bounding
+               box; a 2D or axisymmetric scene also has its face-on starting view.  A 3D
+               scene starts in the isometric view from the +x, +y, +z corner
     mouse      left drag rotates, scroll zooms; W A S D move the camera
     Esc        close
 """
@@ -37,18 +43,33 @@ import warp.render
 
 from .solver import WarpSPHSolver
 
-# damage_t is the Grady-Kipp tensile damage, offered only on a deck with a Grady-Kipp card
-FIELDS = ("eps_plastic", "von_mises", "pressure", "velocity", "temperature", "jc_omega", "damage", "damage_t")
+# the fields every deck offers; the deck's output fields of the material models follow them
+FIELDS = ("eps_plastic", "von_mises", "pressure", "velocity", "temperature")
 _FIELD_ID = {name: i for i, name in enumerate(FIELDS)}
+_FIELD_ENTRY = len(FIELDS)          # an output field of the models (solver.output_fields)
 _LUT_SIZE = wp.constant(256)
 _SPHERE_SEGMENTS = 6
+
+# The views of the V key: name and the direction from the centre of the bounding box to the
+# camera, in scene coordinates with +y up.  None is the face-on starting view of a 2D or
+# axisymmetric scene (_camera); a 3D scene starts in _VIEW_3D and has no "start" entry.
+_VIEWS = (("start", None),
+          ("front", (0.0, 0.0, 1.0)), ("back", (0.0, 0.0, -1.0)),
+          ("top", (0.0, 1.0, 0.0)), ("bottom", (0.0, -1.0, 0.0)),
+          ("left", (-1.0, 0.0, 0.0)), ("right", (1.0, 0.0, 0.0))) + tuple(
+    (f"isometric {'+' if sx > 0 else '-'}x {'+' if sy > 0 else '-'}y {'+' if sz > 0 else '-'}z",
+     (float(sx), float(sy), float(sz)))
+    for sy in (1, -1) for sz in (1, -1) for sx in (1, -1))
+_VIEW_3D = "isometric +x +y +z"
+# the renderer clamps the pitch of a mouse rotation to +-89 degrees, and its up axis is +y
+_MAX_PITCH = 89.0
 
 
 @wp.kernel
 def _field_values(field: int, eps_p: wp.array(dtype=float), von_mises: wp.array(dtype=float),
                   p: wp.array(dtype=float), v: wp.array(dtype=wp.vec3),
-                  temp: wp.array(dtype=float), omega: wp.array(dtype=float),
-                  damage: wp.array(dtype=float), damage_t: wp.array(dtype=float),
+                  temp: wp.array(dtype=float), h: wp.array2d(dtype=float), slot: int,
+                  mat_mask: wp.array(dtype=int), mat_id: wp.array(dtype=int),
                   out: wp.array(dtype=float)):
     i = wp.tid()
     val = float(0.0)
@@ -62,12 +83,23 @@ def _field_values(field: int, eps_p: wp.array(dtype=float), von_mises: wp.array(
         val = wp.length(v[i])
     elif field == 4:
         val = temp[i]
-    elif field == 5:
-        val = omega[i]
-    elif field == 6:
-        val = damage[i]
-    else:
-        val = damage_t[i]
+    elif mat_mask[mat_id[i]] != 0:
+        # an entry of the slot array h; 0 in materials that do not declare it
+        if slot >= 0:
+            val = h[slot, i]
+        else:
+            # derived orthotropic damage modes: slot encodes -(base * 10 + code), base being
+            # the first hsv slot of the ortho_damage vector (the review of 2026-10-28)
+            base = (-slot) // 10
+            code = (-slot) % 10
+            if code == 0:
+                val = wp.max(h[base, i], h[base + 1, i])
+            elif code == 1:
+                val = wp.max(h[base + 2, i], h[base + 3, i])
+            elif code == 2:
+                val = h[base + 4, i]
+            else:
+                val = wp.max(h[base + 5, i], wp.max(h[base + 6, i], h[base + 7, i]))
     out[i] = val
 
 
@@ -115,11 +147,21 @@ class SPHViewer:
         pause_on_finish: bool = False,
     ):
         import pyglet
+        import pyglet.shapes
         from warp._src.render.render_opengl import ShapeInstancer
 
         self._pyglet = pyglet
         self.solver = solver
-        self.fields = tuple(f for f in FIELDS if f != "damage_t" or getattr(solver, "gk_on", False))
+        self.entry_fields = {f.name: f for f in getattr(solver, "output_fields", ())
+                             if f.entry.ncomp == 1 and f.name not in FIELDS}
+        # the composite orthotropic damage modes (the review of 2026-10-28), offered on an
+        # orthotropic deck; the kernel reads them from the eight hsv columns of ortho_damage
+        self.ortho_derived = {}
+        if getattr(solver, "ortho_on", False):
+            base = solver.layout.find("ortho_damage")
+            for code, name in ((0, "d_fibre"), (1, "d_matrix"), (2, "d_delam"), (3, "d_shear")):
+                self.ortho_derived[name] = -(base * 10 + code)
+        self.fields = FIELDS + tuple(self.entry_fields) + tuple(self.ortho_derived)
         self.field = field if field in self.fields else "eps_plastic"
         self.title = title
         self.substeps_per_frame = max(1, int(substeps_per_frame))
@@ -158,7 +200,13 @@ class SPHViewer:
         self.renderer.render_2d_callbacks.append(self._draw_status)
         self.label = pyglet.text.Label("", font_size=11, x=8, y=window_size[1] - 8,
                                        anchor_x="left", anchor_y="top", multiline=True,
-                                       width=520, color=(0, 0, 0, 255))
+                                       width=620, color=(0, 0, 0, 255))
+        # a white panel behind the text, so that it stays readable over dark particles
+        self.label_bg = pyglet.shapes.Rectangle(0, 0, 1, 1, color=(255, 255, 255, 235))
+        self.views = tuple(v for v in _VIEWS if v[1] is not None or solver.dim_mode != 0)
+        self.view_index = 0
+        if solver.dim_mode == 0:
+            self._set_view([v[0] for v in self.views].index(_VIEW_3D))
 
         # The instancer holds 2n slots so that the mirror can be switched on and off
         # without reallocating; with the mirror off only the first n are drawn.
@@ -175,8 +223,8 @@ class SPHViewer:
     def _camera(self, window_size):
         """Camera aimed at the centre of the particles' bounding box, far enough for the
         box to fill about three quarters of the window.  A 2D or axisymmetric scene is
-        seen from +z, face on; a 3D scene obliquely from the -x, +y, +z side, which on
-        the impact decks is the side the projectile comes from."""
+        seen from +z, face on; a 3D scene in the isometric view from the +x, +y, +z corner
+        (_VIEW_3D), which SPHViewer sets through _set_view."""
         x = self.solver.x.numpy()
         lo, hi = x.min(axis=0), x.max(axis=0)
         mgr = getattr(self.solver, "mesh_contact_mgr", None)
@@ -199,7 +247,7 @@ class SPHViewer:
         span = float(np.linalg.norm(size))
         tan_half = math.tan(math.radians(45.0) * 0.5)
         if self.solver.dim_mode == 0:
-            back = np.array([-0.8, 0.6, 1.0])
+            back = np.array([1.0, 1.0, 1.0])
             back /= np.linalg.norm(back)
             dist = 1.2 * 0.5 * span / tan_half
         else:
@@ -207,28 +255,79 @@ class SPHViewer:
             aspect = window_size[0] / window_size[1]
             half = 0.5 * max(size[1], size[0] / aspect)
             dist = 1.35 * half / tan_half + 0.5 * size[2]
+        if self.solver.dim_mode != 0:
+            # the axis-aligned and isometric views of a 2D scene see it from its face size
+            dist_any = 1.2 * 0.5 * span / tan_half
+        else:
+            dist_any = dist
+        self._view_centre = centre
+        self._view_dist = max(dist, dist_any)
+        self._start_view = (centre + dist * back, -back)
         cam_pos = tuple(float(c) for c in centre + dist * back)
         front = tuple(float(c) for c in -back)
         return cam_pos, front, max(dist * 1e-3, 1e-6), dist + 4.0 * span
 
+    def _set_view(self, index: int):
+        """Place the camera for view `index` of self.views: at the starting distance from the
+        centre of the bounding box, looking at it.  The yaw and pitch of the renderer are set
+        to match, so that a mouse drag continues from the new view; the top and bottom views
+        therefore look down and up at the renderer's pitch limit, not exactly along y."""
+        self.view_index = index % len(self.views)
+        name, d = self.views[self.view_index]
+        if d is None:
+            pos, front = self._start_view
+        else:
+            back = np.asarray(d, dtype=float)
+            back /= np.linalg.norm(back)
+            lim = math.sin(math.radians(_MAX_PITCH))
+            if abs(back[1]) > lim:
+                # a view along y: tilt it to the pitch limit, towards +z
+                back = np.array([0.0, math.copysign(lim, back[1]), math.cos(math.radians(_MAX_PITCH))])
+            pos = self._view_centre + self._view_dist * back
+            front = -back
+        r = self.renderer
+        r.update_view_matrix(cam_pos=tuple(float(c) for c in pos),
+                             cam_front=tuple(float(c) for c in front))
+        f = np.asarray(front, dtype=float)
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, f[1]))))
+        r._pitch = pitch
+        r._yaw = math.degrees(math.atan2(f[2], f[0]))
+
     def _update_buffers(self):
         s = self.solver
         n = self.n
+        ef = self.entry_fields.get(self.field)
+        dslot = self.ortho_derived.get(self.field)
+        if dslot is not None:
+            h, slot, fid = s.hsv, dslot, _FIELD_ENTRY
+            mask = wp.ones(1, dtype=int, device=self.device)
+        elif ef is not None:
+            h = s.hsv if ef.array == "hsv" else s.hprop
+            slot = ef.slot
+            mask = wp.array(np.asarray(ef.mat_mask, dtype=np.int32), dtype=int, device=self.device)
+            fid = _FIELD_ENTRY
+        else:
+            h, slot, fid = s.hsv, 0, _FIELD_ID[self.field]
+            mask = wp.zeros(1, dtype=int, device=self.device)
         wp.launch(_field_values, dim=n,
-                  inputs=[_FIELD_ID[self.field], s.eps_p, s.von_mises, s.p, s.v,
+                  inputs=[fid, s.eps_p, s.von_mises, s.p, s.v,
                           getattr(s, "temp", getattr(s, "temperature", None)),
-                          getattr(s, "omega", s.damage),
-                          s.damage,
-                          getattr(s, "damage_t", s.damage)],
+                          h, slot, mask, s.mat_ids],
                   outputs=[self.vals], device=self.device)
         vals = self.vals.numpy()
         vmax = float(vals.max())
+        lo, hi = ef.entry.clamp if ef is not None else (None, None)
         if self.field == "eps_plastic":
             v_min, v_max = 0.0, max(vmax, 0.05)
-        elif self.field in ("damage", "damage_t"):
+        elif self.field in ("d_fibre", "d_matrix", "d_delam", "d_shear"):
+            # a composite orthotropic damage mode: its whole range
             v_min, v_max = 0.0, 1.0
-        elif self.field == "jc_omega":
-            v_min, v_max = 0.0, max(vmax, 1.0)
+        elif ef is not None and lo == 0.0 and hi is not None:
+            # a bounded entry (damage, damage_t): its whole range
+            v_min, v_max = 0.0, float(hi)
+        elif ef is not None and lo == 0.0:
+            # an entry bounded below only (jc_omega, porosity): from 0 to its present maximum
+            v_min, v_max = 0.0, max(vmax, 1e-6)
         elif self.field == "von_mises":
             v_min, v_max = 0.0, max(vmax, 0.35)
         elif self.field == "velocity":
@@ -336,6 +435,10 @@ class SPHViewer:
             self.substeps_per_frame = min(self.substeps_per_frame * 2, 1000)
         elif symbol == key.BRACKETLEFT:
             self.substeps_per_frame = max(self.substeps_per_frame // 2, 1)
+        elif symbol == key.V:
+            step = -1 if modifiers & key.MOD_SHIFT else 1
+            self._set_view(self.view_index + step)
+            return handled
         else:
             return None
         self._update_buffers()
@@ -356,14 +459,22 @@ class SPHViewer:
             self.title,
             f"step {s.step_count:d}   t = {s.time:.5g}   dt = {s.dt:.4g}   N = {s.num_particles:d}",
             f"field: {self.field}   colour range [{v_min:.4g}, {v_max:.4g}]",
-            f"steps per frame: {self.substeps_per_frame}" + state_str,
+            f"steps per frame: {self.substeps_per_frame}   view: {self.views[self.view_index][0]}" + state_str,
             "space pause | N step | F field | M mirror | T shell surface | +/- size | ]/[ steps per frame",
+            "V / Shift+V next / previous view",
         ])
         self.label.y = self.renderer.screen_height - 8
+        pad = 6
+        h = self.label.content_height
+        self.label_bg.x = self.label.x - pad
+        self.label_bg.y = self.label.y - h - pad
+        self.label_bg.width = self.label.content_width + 2 * pad
+        self.label_bg.height = h + 2 * pad
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         gl.glDisable(gl.GL_DEPTH_TEST)
+        self.label_bg.draw()
         self.label.draw()
         gl.glEnable(gl.GL_DEPTH_TEST)
 

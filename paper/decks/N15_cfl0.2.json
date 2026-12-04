@@ -1,0 +1,145 @@
+# Variant deck of the CPC article (paper/README.md). Base deck: data/scenes/02-03_tensile_axi_dogbone_graded_mesh.json.
+# Keys that differ from the base deck (1):
+#   Time.CFL: 0.3 -> 0.2
+# The comment lines below are the deck's own header as it was run.
+# ==============================================================================
+# Axisymmetric round-bar dogbone in tension, from a graded mesh (per-particle h)
+# ==============================================================================
+# The bar, the material, the grips and the loading of data/scenes/02-00_tensile_axi_dogbone.json,
+# with the particles read from a mesh instead of carved from a lattice: one particle at the
+# centroid of each quadrilateral of data/meshes/mesh_dogbone_axi_graded.msh, carrying the
+# element's meridional area A_i. Each particle's spacing is sqrt(A_i) and its smoothing length
+# h_i = supportRadiusFactor/2 sqrt(A_i) = 3 sqrt(A_i); a pair is evaluated at
+#
+# The mesh (preprocessor/make_dogbone_axi_mesh.py) is mapped: every column is divided into 15 equal
+# intervals from the axis to the outline, and the axial spacing is the local radius over 15,
+# so the elements are close to squares of side R(x)/15. That is 0.2 mm in the gauge, the
+# lattice deck's dx0, growing smoothly to 1/3 mm in the heads: sqrt(A_i) runs from 0.200 to
+# 0.333 mm (ratio 1.67), with 1440 particles against the lattice deck's 2508.
+#
+# THE PARTICLE FILE IS NOT IN THE REPOSITORY (*.nc is ignored). Generate it first, from the
+# repository root:
+#   python3 preprocessor/make_dogbone_axi_mesh.py
+#   python3 preprocessor/mesh_to_particles_2d.py \
+#       --mesh data/meshes/mesh_dogbone_axi_graded.msh --output data/particles/particles_dogbone_axi_graded.nc --headless
+#
+# Specimen: as the lattice deck's shape card, Ø10 mm heads 3.6 mm long, Ø6 mm gauge, fillet
+# radius 20.36 mm, 24.8 mm long, centred at x = -0.1 mm, where the lattice deck's carve centres
+# it, so that the grip regions below select the same parts of the bar. stainless_steel, the
+# meridional half-section (x axial, y = r) revolved about the x axis.
+#
+# Shifting: as the lattice deck, and two settings the lattice does not need. The element
+# centroids are not a fixed point of the particle shift, so the body is relaxed against it
+# before t = 0 (initialRelaxation), with the default tangential surface. gripHold 3 holds the
+# surface particles within three of their own spacings of a grip still, which on the earlier
+# mesh deck (02-01_tensile_axi_dogbone_mesh.json) removed a spike at the concave corner where the
+# fillet meets a gripped head.
+#
+# Failure: the damage card is commented out, as on the lattice deck, so the deck runs
+# strength-only and its force-displacement curve can be compared with the lattice deck's.
+#
+# particleRadius is a reference length: with a ParticlesFile that carries `area`, each particle
+# has its own spacing. 0.1 mm is half the smallest sqrt(A_i), so that the solver's reference h
+# and dx0, which the hourglass constants and the regularising lengths are scaled from, are
+# those of the finest particle, at the lattice ratio h = 3 dx0.
+# Unit system: mm, GPa, ms (density in kg/mm^3, velocity in mm/ms = m/s).
+# ==============================================================================
+{
+  "Domain": {
+    "particleRadius": 0.1,          # reference dx0 = 0.2 mm, the finest particle's
+    "supportRadiusFactor": 6.0,     # h_i = 3 sqrt(A_i)
+    "axisymmetric": true,           # (x, r) half-plane revolved about the x axis
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.2,
+    "duration": 0.5,                # grips have moved 5.83 mm each by then (ramp below)
+    "maxSteps": 400000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.02,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false
+  },
+  "Materials": [
+    {
+      "name": "specimen",
+      "library": "stainless_steel" #,   # JC strength A 0.31, B 1.0 GPa, n 0.65, C 0.02
+      #"damage": {
+      #  "model": "johnson_cook",      # DAM004: JC initiation + regularised softening
+      #  "D1": 0.05,                   # eps_f = [D1 + D2 exp(D3 eta)]
+      #  "D2": 3.44,                   #         x [1 + D4 ln eps_dot*] [1 + D5 T*]
+      #  "D3": -2.12,                  # eps_f(eta = 1/3) = 1.75, eps_f(0.6) = 1.01
+      #  "D4": 0.002,
+      #  "D5": 0.61,
+      #  "failureDisplacement": 0.1    # u_f [mm]: plastic opening from D = 0 to D = 1
+      #}
+    }
+  ],
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0],
+    "rampTime": 0.9                 # smoothstep ramp of the grip displacement, then hold
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,               # of the particle's own spacing
+    "aleMomentum": true,
+    "aleHistory": true,             # also carries omega and D with a shifted particle
+    "surfaceShift": "tangential",   # the default: surface particles slide along the outline
+    "gripHold": 3.0,                # but not those within 3 own spacings of a grip (header)
+    "initialRelaxation": 3000       # relax against the shift before t = 0 (at most 3000
+                                    # passes, to the default residual 0.03)
+  },
+  "Hourglass": {
+    "alpha": 4.0,
+    "superTimeStepping": {
+      "mode": "subcycle"
+    }
+  },
+  "Output": {
+    "netcdf": true,
+    "relaxationNetcdf": true,       # the initialRelaxation passes, to <scene>_relaxation_warp.nc
+    "constraints": true,
+    "constraintsInterval": 1,       # every step, for a smooth force-displacement curve
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "damage",         # D; jcOmega shows the initiation accumulator
+    "cameraMode": "front"
+  },
+  "ParticlesFile": "data/particles/particles_dogbone_axi_graded.nc",
+  "SolidBlocks": [
+    {
+      "objectId": 0,                  # ties the file's object_id 0 to this material
+      "material": "specimen",
+      "color": [200, 120, 60]
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "left",                 # left head, pulled -10 mm over rampTime (as the lattice deck)
+      "region": [[-20, 0, -1.0], [-10, 20, 1.0]],
+      "components": "xy",
+      "displacement": [-10.0, 0.0, 0.0]
+    },
+    {
+      "name": "right",                # right head, pulled +10 mm over rampTime
+      "region": [[10.0, 0.0, -1.0], [20, 20.0, 1.0]],
+      "components": "xy",
+      "displacement": [10.0, 0.0, 0.0]
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+# ==============================================================================
+# Oscillating cantilever plate in plane strain, hourglass damper in the Rayleigh form
+# ==============================================================================
+# Purpose: benchmark of Section 5.1 of Ganzenmueller, "Hourglass control for solid SPH-ALE"
+#          (CMAME, revision 1). A plate clamped at one end is released with the velocity of
+#          its first bending mode and oscillates freely for about ten periods. The period is
+#          compared with the analytical value of the clamped beam (0.254 s), and the loss of
+#          amplitude measures the damping of the bending motion by the hourglass damper.
+#          Without the hourglass damper (alpha = 0), zero-energy modes destroy the plate within
+#          its first period.
+#
+# Physical configuration (Gray et al. 2001; Zhang et al. 2025):
+#   - Body: length L = 0.2 m, thickness H = 0.02 m, plane strain, clamped over a further
+#     0.01 m behind x = 0 (constraint "clamp", displacement held at zero).
+#   - Material: hypoelastic, E = 2 MPa, nu = 0.3975, rho = 1000 kg/m^3.
+#   - Initial state: unstressed, with the vertical velocity of the first clamped-free mode,
+#     v_y(x) = v_f c0 f(x)/f(L), v_f = 0.05, c0 = sqrt(K/rho0). The field is read from the
+#     particle file, which the shipped generator writes:
+#         python3 preprocessor/make_zhang2025_cases.py --case plate --plate-divisions 40
+#   - Discretisation: H/dx0 = 40 (dx0 = 0.5 mm). The paper also uses H/dx0 = 10 and 20
+#     (--plate-divisions 10 / 20, particleRadius 0.001 / 0.0005, and the file name).
+#   - Stabilisers: corrected velocity gradient, particle shifting, no density diffusion
+#     (it distorts the bending response), hourglass damper alpha = 2 in the Rayleigh form,
+#     one backward Euler step per time step at the start of the step. The rate form of the
+#     paper is "form": "rate" with "integrator": "explicit".
+#   - Output: NetCDF every 5 ms; the tip deflection is that of the particle at the middle of
+#     the free end.
+#   - Unit system: SI (m, kg, s, Pa).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [
+      -0.05,
+      -0.25,
+      -0.02
+    ],
+    "end": [
+      0.25,
+      0.25,
+      0.02
+    ],
+    "particleRadius": 0.00025,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 2.5,
+    "maxSteps": 3000000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": "full"
+  },
+  "Diffusion": {
+    "delta": 0.0
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Materials": [
+    {
+      "name": "plate",
+      "density0": 1000.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 2000000.0,
+        "poissonRatio": 0.3975
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "start",
+      "count": "lattice",
+      "integrator": "implicit"
+    },
+    "form": "rayleigh"
+  },
+  "SolidBlocks": [
+    {
+      "material": "plate",
+      "objectId": 0,
+      "start": [
+        -0.01,
+        -0.01,
+        -0.00025
+      ],
+      "end": [
+        0.2,
+        0.01,
+        0.00025
+      ],
+      "color": [
+        70,
+        130,
+        180
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.005
+  },
+  "ParticlesFile": "data/particles/zhang2025_oscillating_plate_h40.nc",
+  "Constraints": [
+    {
+      "name": "clamp",
+      "region": [
+        [
+          -0.02,
+          -0.02,
+          -0.01
+        ],
+        [
+          0.0,
+          0.02,
+          0.01
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

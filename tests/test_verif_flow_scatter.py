@@ -111,11 +111,10 @@ class TestFlowScatter(unittest.TestCase):
         dsig[:, 0, 1] = dsig[:, 1, 0] = t
         s.dsig.assign(dsig)
         s.s.zero_()
-        wp.launch(ss.stress_update_kernel, dim=N, device=s.device,
-                  inputs=[s.dsig, s.d_eps_rate, s.d_jcf, s.temp, s.mat_ids, s.matc, s.sy_scale,
-                          1.0, 0, 0, 0, s.d_por, s.porosity, 0, s.d_hjc, s.mu_max, s.damage_t,
-                          s.p, s.grad_v, s.s, s.eps_p, s.omega, s.damage, s.d_eps_prod,
-                          s.von_mises])
+        wp.launch(s.sk.stress_update_kernel, dim=N, device=s.device,
+                  inputs=[s.dsig, s.dh, s.tmask, s.temp, s.mat_ids, s.cm, s.sy_scale,
+                          1, 1.0, 0, 0, s.p, s.grad_v, s.s, s.d_eps_prod,
+                          s.von_mises, s.hsv, s.p_c, s.d_pc])
         vm = s.von_mises.numpy().astype(np.float64)
         g = s.sy_scale.numpy().astype(np.float64)
         err = np.abs(vm / (g * SY) - 1.0).max()

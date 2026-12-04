@@ -1,0 +1,184 @@
+# ==============================================================================
+# Colliding rings in plane strain: two rubber rings
+# ==============================================================================
+# Purpose: benchmark of Section 5.1 of Ganzenmueller, "Hourglass control for solid SPH-ALE"
+#          (CMAME, revision 1). Two rings collide and rebound. The hourglass damper acts within
+#          one material and one body only (the "body" keys and Contact.bodies), so the run tests
+#          that it does not damp across the contact between separate bodies.
+#
+# Physical configuration (Gray et al. 2001; Zhang et al. 2025):
+#   - Bodies: rings of inner radius 0.03 m and outer radius 0.04 m, centres 0.09 m apart,
+#     separate bodies with frictionless contact.
+#   - Materials: rubber, E = 10 MPa, nu = 0.4, rho = 1200 kg/m^3; the stiff ring of the
+#     dissimilar pair has E = 100 MPa and rho = 2400 kg/m^3.
+#   - Initial state: the rings move towards each other at +-0.059 c0 of rubber (6.95 m/s);
+#     the run lasts 12 ms.
+#   - Discretisation: dx0 = 0.25 mm. The paper also uses dx0 = 1 and 0.5 mm.
+#   - Stabilisers: the artificial viscosity of Monaghan (alpha = 1, beta = 2) at the contact,
+#     the velocity gradient corrected with its consistent stress force, particle shifting,
+#     no density diffusion, hourglass damper alpha = 2 in the Rayleigh form.
+#   - Unit system: SI (m, kg, s, Pa).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [
+      -0.12,
+      -0.08,
+      -0.01
+    ],
+    "end": [
+      0.12,
+      0.08,
+      0.01
+    ],
+    "particleRadius": 0.000125,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.15,
+    "duration": 0.012,
+    "maxSteps": 3000000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true,
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+  "Diffusion": {
+    "delta": 0.0,
+    "pairs": "sameMaterial"
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.009,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Materials": [
+    {
+      "name": "rubber",
+      "density0": 1200.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 10000000.0,
+        "poissonRatio": 0.4
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "start",
+      "count": "lattice",
+      "integrator": "implicit"
+    },
+    "form": "rayleigh"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "rubber",
+      "start": [
+        -0.086,
+        -0.041,
+        0.0
+      ],
+      "end": [
+        -0.003999999999999997,
+        0.041,
+        2.5e-06
+      ],
+      "shape": {
+        "type": "circle",
+        "radius": 0.04,
+        "innerRadius": 0.03,
+        "center": [
+          -0.045,
+          0.0,
+          0.0
+        ]
+      },
+      "velocity": [
+        6.953149999999999,
+        0.0,
+        0.0
+      ],
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "body": 0
+    },
+    {
+      "objectId": 1,
+      "material": "rubber",
+      "start": [
+        0.003999999999999997,
+        -0.041,
+        0.0
+      ],
+      "end": [
+        0.086,
+        0.041,
+        2.5e-06
+      ],
+      "shape": {
+        "type": "circle",
+        "radius": 0.04,
+        "innerRadius": 0.03,
+        "center": [
+          0.045,
+          0.0,
+          0.0
+        ]
+      },
+      "velocity": [
+        -6.953149999999999,
+        0.0,
+        0.0
+      ],
+      "color": [
+        60,
+        120,
+        200
+      ],
+      "body": 1
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.0002
+  },
+  "Contact": {
+    "bodies": "frictionless",
+    "gateKinematics": true
+  }
+}

@@ -1,0 +1,136 @@
+# ==============================================================================
+# Free elastic disc in rigid rotation, hourglass damper in the Rayleigh form
+# ==============================================================================
+# Purpose: benchmark of Section 5.1 of Ganzenmueller, "Hourglass control for solid SPH-ALE"
+#          (CMAME, revision 1). The whole boundary of the disc is a free surface, so the run
+#          tests whether the hourglass damper dissipates a rigid rotation where the kernel
+#          support is incomplete. The metrics file records the kinetic energy, the energy
+#          removed by the hourglass damper (HE) and the angular momentum L_z.
+#
+# Physical configuration:
+#   - Body: disc of radius R = 0.1 m, plane strain, centred at (0.5, 0.5).
+#   - Material: hypoelastic, E = 10 MPa, nu = 0.3, rho = 1000 kg/m^3.
+#   - Initial state: rigid rotation at 30 rad/s; the run lasts four revolutions (0.8378 s).
+#   - Discretisation: R/dx0 = 40 (dx0 = 2.5 mm). The paper also uses R/dx0 = 10 and 20
+#     (particleRadius 0.005 and 0.0025).
+#   - Stabilisers: corrected velocity gradient, particle shifting, no density diffusion,
+#     hourglass damper alpha = 2 in the Rayleigh form (backward Euler at the start of the step).
+#   - Unit system: SI (m, kg, s, Pa).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "end": [
+      1.0,
+      1.0,
+      0.1
+    ],
+    "particleRadius": 0.00125,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.8378,
+    "maxSteps": 3000000,
+    "stepsPerRenderUpdate": 20
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": "full"
+  },
+  "Diffusion": {
+    "delta": 0.0
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Materials": [
+    {
+      "name": "disc",
+      "density0": 1000.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 10000000.0,
+        "poissonRatio": 0.3
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "start",
+      "count": "lattice",
+      "integrator": "implicit"
+    },
+    "form": "rayleigh"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "disc",
+      "start": [
+        0.4,
+        0.4,
+        0.05
+      ],
+      "end": [
+        0.6,
+        0.6,
+        0.050025
+      ],
+      "shape": {
+        "type": "circle",
+        "radius": 0.1
+      },
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 1000.0,
+      "color": [
+        200,
+        120,
+        60
+      ],
+      "rotVelocity": [
+        0.0,
+        0.0,
+        30.0
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.020945
+  }
+}

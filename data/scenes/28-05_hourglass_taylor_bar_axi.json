@@ -1,0 +1,161 @@
+# ==============================================================================
+# Taylor bar in axisymmetry against a rigid wall, hourglass damper in the Rayleigh form
+# ==============================================================================
+# Purpose: benchmark of Section 5.1 of Ganzenmueller, "Hourglass control for solid SPH-ALE"
+#          (CMAME, revision 1). An aluminium bar strikes a rigid frictionless wall. The final
+#          length L_f and the largest radius R_f at 60 us are compared with the reference
+#          methods compiled by Zhang et al. (2025); the run tests whether the hourglass damper
+#          takes the velocity jump at the shock front for non-affine motion.
+#
+# Physical configuration (Zhang et al. 2025):
+#   - Body: R = 3.91 mm, L = 23.46 mm, meridional half-section with the axis along x.
+#   - Material: J2 perfect plasticity, yield stress 290 MPa, E = 78.2 GPa, nu = 0.3,
+#     rho = 2700 kg/m^3.
+#   - Initial state: velocity 373 m/s towards the wall at x = 0.
+#   - Wall: a static rigid box mesh with frictionless penalty contact; the contact stiffness
+#     is set by hand to rho0 cp^2 R = 4.12e8 N/m (cp = 6244 m/s), the value of the paper's runs (the default stiffness
+#     gives the same final length within 0.01 mm).
+#   - Discretisation: R/dx0 = 96. The paper uses R/dx0 = 12 to 192 (particleRadius
+#     R/(2 R/dx0), the block's start offset and contact_stiffness change with it).
+#   - Stabilisers: the artificial viscosity of Monaghan (alpha = 1, beta = 2) for the shock,
+#     corrected velocity gradient, particle shifting, density diffusion delta = 0.1, hourglass
+#     damper alpha = 2 in the Rayleigh form.
+#   - Unit system: SI (m, kg, s, Pa).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [
+      -0.006,
+      0.0,
+      -0.001
+    ],
+    "end": [
+      0.03,
+      0.02,
+      0.001
+    ],
+    "particleRadius": 2.0364583333333335e-05,
+    "supportRadiusFactor": 6.0,
+    "axisymmetric": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 6e-05,
+    "maxSteps": 3000000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": "full",
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Materials": [
+    {
+      "name": "aluminium",
+      "density0": 2700.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 78200000000.0,
+        "poissonRatio": 0.3,
+        "plasticity": {
+          "model": "linear",
+          "yieldStress": 290000000.0,
+          "hardeningModulus": 0.0
+        }
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "start",
+      "count": "lattice",
+      "integrator": "implicit"
+    },
+    "form": "rayleigh"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "aluminium",
+      "start": [
+        2.0364583333333335e-05,
+        2.0364583333333335e-05,
+        0.0
+      ],
+      "end": [
+        0.02346,
+        0.00391,
+        2.0364583333333335e-05
+      ],
+      "velocity": [
+        -373.0,
+        0.0,
+        0.0
+      ],
+      "color": [
+        180,
+        180,
+        195
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 3e-06
+  },
+  "MeshBodies": [
+    {
+      "name": "rigid_wall",
+      "type": "static",
+      "friction": 0.0,
+      "geometry": {
+        "primitive": "box",
+        "min": [
+          -0.005,
+          -0.001,
+          -0.05
+        ],
+        "max": [
+          0.0,
+          0.03,
+          0.05
+        ]
+      },
+      "contact_stiffness": 411602692.3076923
+    }
+  ]
+}

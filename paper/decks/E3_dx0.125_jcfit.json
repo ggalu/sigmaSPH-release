@@ -1,0 +1,205 @@
+# Variant deck of the CPC article (paper/README.md). Base deck: data/scenes/07-01_hvi_axi_tantalum_qamar_spall.json.
+# Keys that differ from the base deck (7):
+#   Domain.particleRadius: 0.125 -> 0.0625
+#   Materials[0].damage.m: 20 -> "strength"
+#   Materials[0].strength added
+#   Output.interval removed
+#   Output.timeInterval added
+#   SolidBlocks[0].start[1]: 0.125 -> 0.0625
+#   SolidBlocks[1].start[1]: 0.125 -> 0.0625
+# The comment lines below are the deck's own header as it was run.
+# ==============================================================================
+# Qamar et al. (2025) Hypervelocity Impact Spallation Benchmark
+# ==============================================================================
+# Reference: Qamar et al. (2025), "Simulation of Spall under Hypervelocity Impact",
+#            LLNL-PROC-865094 / AIAA SciTech Forum 2025.
+#
+# Physical Configuration:
+#   - Impactor: Blunt cylindrical tantalum projectile (radius = 5 mm, length = 10 mm).
+#   - Impact Velocity: 5,000 m/s (5 km/s) in the +x axial direction.
+#   - Target: Circular pure tantalum plate (radius = 100 mm, thickness = 50 mm).
+#   - Discretization: 2D axisymmetry on the meridional half-plane (x, r), revolved about r = 0.
+#   - Resolution: dx0 = 0.25 mm (particle radius = 0.125 mm), 80,800 particles total.
+#   - Unit System: mm, GPa, ms (density in 1e-6 kg/mm3 = g/cm3; velocity in mm/ms = km/s).
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [-15.0, 0.0, -1.0],      # Standoff domain including projectile flight
+    "end": [65.0, 105.0, 1.0],        # Covers radial target plate out to clamped rim
+    "particleRadius": 0.0625,           # Lattice spacing dx0 = 0.125 mm
+    "supportRadiusFactor": 6.0,       # Kernel support h = 3 * dx0 = 0.75 mm
+    "axisymmetric": true,             # Cylindrical coordinates (x, r) per radian
+    "boundary": "open",               # Open boundaries ensure unconfined spall scab detachment
+    "conservativeRadialForce": true   # Energy-conserving radial force, with the first-moment correction (CODE_DESCRIPTION §6.12).
+  },
+
+  "Time": {
+    "CFL": 0.3,                       # Acoustic & force CFL safety factor
+    "duration": 0.040,                 # 40 us, the end of the velocity trace of Qamar et al. Fig. 3b
+    "maxSteps": 100000,
+    "stepsPerRenderUpdate": 50        # Render/status update cadence
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,                 # Morris shear viscosity off (solids require 0 to preserve elastic waves)
+    "allowNegativePressure": true,    # Allows equation of state to explore hydrostatic tension
+
+    # --- von Neumann-Richtmyer (VNR) Bulk Viscosity ---
+    # Quadratic bulk viscosity q = C_Q * rho * l^2 * (div v)^2 active only in compression (div v < 0).
+    # Added directly to pressure in the Cauchy stress tensor: sigma = -(p + q)*I + s.
+    # Its dissipation is path-integrated within 'Stress Pair-Force Work' in the energy balance.
+    "bulkViscosity": {
+      "quadratic": 1.2,               # Classical C_Q coefficient for shock front regularization
+      "lengthScale": "dx0"            # Length scale l = dx0 (lattice spacing)
+    },
+
+    # --- Monaghan Pairwise Artificial Viscosity ---
+    # Pi_ij = (-alpha * cbar * mu_ij + beta * mu_ij^2) / rhobar, active only for approaching pairs.
+    # The quadratic beta term provides localized contact penalty that stops particle interpenetration
+    # at the 5,000 m/s impact interface. Strictly one-sided (Pi_ij = 0 for separating pairs), so it
+    # drops to zero during tensile rarefaction and crack opening, never impeding spallation.
+    # The Hourglass.alpha bound of 0.05 below was observed with these coefficients; re-measure it
+    # if they change.
+    "artificialViscosity": {
+      "alpha": 1.0,                   # Linear shock damping coefficient
+      "beta": 2.0                     # Quadratic contact repulsion coefficient
+    }
+  },
+
+  "Materials": [
+    {
+      # Preset in material_models/material_library.py uniting:
+      #   1. Polynomial Mie-Grüneisen shock EOS (c0 = 3410 m/s, s = 1.2, Gamma0 = 1.6).
+      #   2. Johnson-Cook viscoplasticity (A = 0.733 GPa, B = 0.54 GPa, n = 0.28, C = 0.054).
+      #   3. Cocks-Ashby dynamic void growth with Chu-Needleman cumulative normal nucleation,
+      #      with the exponent m = 20 set below.
+      #   4. Unilateral pressure decomposition: p_eff = max(p,0) + (1-D)*min(p,0), eliminating
+      #      unphysical tensile cohesion across severed spall planes while retaining compressive stiffness.
+      "name": "tantalum_spall",
+      # Johnson-Cook constants fitted on 2026-11-12 (CPC article folder,
+      # reference_data/tantalum_strength/): A, B, n from the quasi-static test of the H.C. Starck
+      # plate (Buchheit et al. 2014, Fig. 3.5), C and m from the multiscale model of Becker et al.
+      # (2009); the card's own A = 0.733 GPa is about four times the measured yield.
+      "strength": {
+        "type": "hypoElastic", "youngsModulus": 185.7, "poissonRatio": 0.345,
+        "plasticity": {"model": "johnson_cook", "A": 0.190, "B": 0.359, "n": 0.495, "C": 0.027,
+                       "eps0_dot": 0.001, "T0": 293.0, "Tm": 3269.0, "m": 0.564, "Cp": 140.0,
+                       "chi": 0.9, "yieldStress": 0.190, "hardeningModulus": 0.359}
+      },
+      # The full damage card, written out so that it can be tuned here; each key overrides the
+      "damage": {
+        "model": "cocks_ashby",
+        # Qamar et al. (2025), Table 2:
+        "c1": 1.5,                     # deviatoric growth, Eq. 8: prefactor
+        "c2": 0.72,                    # deviatoric growth, Eq. 8: factor on sigma_h / tau_f in the sinh
+        "c4": 1.0,                     # hydrostatic growth, Eq. 11: prefactor
+        "c5": 0.1,                     # hydrostatic growth, Eq. 11: factor on sigma_h / tau_f
+        "a1": 25.0,                    # damage D = tanh(a1 f), Eq. 14
+        "fn0": 0.0001,                 # Chu-Needleman nucleation, Eq. 7: porosity available for nucleation
+        "sigma_hM": 0.778,             # Eq. 7: mean nucleation tension [GPa]
+        "sigma_hS": 0.0389,            # Eq. 7: standard deviation of the nucleation tension [GPa]
+        # Not in Table 2:
+        "m": "strength",               # growth exponent (E3: from the strength model, Eq. 9 of the source) of Eqs. 8 and 11. m = 20 was chosen by eye
+                                       # to reproduce the porosity figure of Qamar et al. (2025,
+                                       # Fig. 6b; a single curved band near the rear face at 40 us);
+                                       # it is a fit, not a value of the source. "strength" computes m
+                                       # per particle from the Johnson-Cook rate term (Eq. 9; needs
+                                       # C > 0) and over-predicts the spall. At C = 0.054 the spall
+                                       # threshold lies between m = 12 and 16
+        "f_max": 0.5,                  # largest porosity
+        "rateMode": "effective",       # rate driving the growth: the plastic rate, as in the source
+        "spallPressure": 0.0           # D = 1 when -p exceeds it [GPa]; 0 switches it off
+      }
+    }
+  ],
+
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0]
+  },
+
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",                  # Collé particle shifting technology (PST) maintains regular packing
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,              # Convective ALE momentum transport preserves Galilean invariance
+    "aleHistory": true,               # Convective ALE transport for porosity, dev stress, and internal energy
+    "aleEnergyConservative": true     # Conserve Sum m e in the ALE advection of e_int (CODE_DESCRIPTION §6.10)
+  },
+
+  # --- Hourglass Control ---
+  # The measurements in this paragraph were made while melted particles kept their elastic
+  # Hourglass damping must stay WEAK for spall to occur. Repeated runs (2026-09-25), with the
+  # Monaghan artificial viscosity above at alpha = 1.0, beta = 2.0, show that Hourglass.alpha
+  # values ABOVE 0.05 suppress spall, while 0.05 gives very good spall results. This reverses
+  # the note this deck was first committed with, which held that alpha = 0.2 - 0.5 was mandatory
+  # and that spall vanished below ~0.05.
+  # The mechanism is not established. A plausible but untested reading: the pairwise damper
+  # resists the non-affine relative separation that opens a spall plane, and its damage gating
+  # (1 - max(D_i, D_j)) leaves it at full strength until damage has already begun.
+  # The bound is tied to the artificial-viscosity coefficients, the resolution and the radial
+  # force form; re-measure it when any of them changes. See the manual, scene catalogue.
+  # Sub-cycling superTimeStepping decouples the forward-Euler relaxation limit from the acoustic CFL dt.
+  "Hourglass": {
+    "alpha": 0.0,                    # Rate-form hourglass damping; values above 0.05 suppress spall
+    "superTimeStepping": {
+      "mode": "subcycle"              # Sub-cycles the hourglass operator to preserve full acoustic dt
+    }
+  },
+
+  "Output": {
+    "netcdf": true,                   # AMBER NetCDF trajectory including 'damage' and 'porosity'
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "timeInterval": 0.0002,  # a frame every 0.2 us, for the rear-face velocity
+    "colorField": "porosity",         # Direct visualization of Cocks-Ashby void fraction in GGUI / OVITO
+    "cameraMode": "front"
+  },
+
+  "SolidBlocks": [
+    {
+      # Projectile: Tantalum cylinder (radius = 5 mm, length = 10 mm, v0 = 5 km/s)
+      "objectId": 0,
+      "material": "tantalum_spall",
+      "density": 1.669e-05,           # 16.69 g/cm3 in mm-GPa-ms units
+      "start": [-10.0, 0.0625, 0.0],
+      "end": [0.0, 5.0, 1e-5],
+      "translation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "color": [220, 80, 50],
+      "velocity": [5000.0, 0.0, 0.0]  # Impact velocity 5,000 m/s
+    },
+    {
+      # Target: Tantalum plate (radius = 100 mm, thickness = 50 mm, initially at rest)
+      "objectId": 1,
+      "material": "tantalum_spall",
+      "density": 1.669e-05,
+      "start": [0.0, 0.0625, 0.0],
+      "end": [50.0, 100.0, 1e-5],
+      "translation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "color": [70, 130, 180],
+      "velocity": [0.0, 0.0, 0.0]
+    }
+  ],
+
+  "Constraints": [
+    {
+      "name": "fixed_rim",
+      # Clamped boundary: Outer radial perimeter of target plate fixed at r = 100 mm
+      "region": [
+        [-1.0, 98.0, -1.0],
+        [51.0, 102.0, 1.0]
+      ],
+      "components": "xy",
+      "displacement": [0.0, 0.0, 0.0]
+    }
+  ]
+}

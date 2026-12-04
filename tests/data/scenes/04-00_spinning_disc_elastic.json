@@ -1,0 +1,99 @@
+# ==============================================================================
+# Free elastic disc in rigid rotation: conservation of angular momentum
+# ==============================================================================
+# Purpose: the simplest case of TODO item 40 (CODE_DESCRIPTION §6.5, "Angular momentum,
+#          with and without the kernel correction"). A free, unloaded elastic body is
+#          spun rigidly, and the total angular momentum L_z = Sum m (x v_y - y v_x), the
+#          linear momentum and the energy stores are recorded over time.
+#
+# Physical configuration:
+#   - Body: a plane-strain disc of radius R = 0.1 m, centred at (0.5, 0.5), with no
+#     contact, no grips, no gravity and no walls within reach.
+#   - Material: hypoelastic, E = 10 MPa, nu = 0.3, rho = 1000 kg/m^3, so that the
+#     plane-strain P-wave speed is sqrt((lambda + 2G) / rho) = 116 m/s.
+#   - Initial state: unstressed, with the rigid rotation v = omega x (x - x_c) about the
+#     mass centre, omega = 30 rad/s (surface speed 3 m/s, 2.6% of the P-wave speed).
+#     The particles and their velocities come from a ParticlesFile, which is not in the
+#     repository (*.nc is ignored); SolidBlocks[].rotVelocity, which turns a solid about the
+#     mass centre of its particles since 2026-10-28, would set the same state. Write the
+#     file before the first run:
+#         python tools/angular_momentum.py --case disc --write-particles
+#   - Stabilisers: kernel correction and hourglass damper alpha = 0.1, the setting of
+#     tests/test_verif_angular_momentum.py, under which L is conserved to about 3e-6 over
+#     four revolutions. Without the correction the disc stops rotating within a quarter of
+#     a revolution; without the damper a particle-scale motion grows
+#     (reports/velocity_gradient_corrections_2026-10-29.md §3).
+#     Because the disc starts without the centrifugal pre-stress, it also vibrates
+#     radially about the stretched equilibrium state while it rotates.
+#   - Discretisation: dx0 = 0.005 m (particle radius 0.0025 m), 1,264 particles; the
+#     tool varies dx0.
+#   - Unit system: SI (m, kg, s, Pa).
+#
+# Measured with: tools/angular_momentum.py, which lays the block's lattice instead of
+#                reading the ParticlesFile, runs it with kernelCorrection off and on, the
+#                damper off and on and at several spacings, and writes one CSV per run.
+# Cost: about 10 s for one revolution (0.21 s) at dx0 = 0.005 m on an RTX 4050.
+# ==============================================================================
+
+{
+  "Domain": {
+    "start": [0.0, 0.0, 0.0],
+    "end": [1.0, 1.0, 0.1],           # far from the disc: the open boundary is never reached
+    "particleRadius": 0.0025,         # dx0 = 0.005 m
+    "supportRadiusFactor": 6.0,       # kernel support 3 dx0
+    "planeStrain": true,
+    "boundary": "open"
+  },
+
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.8378,               # four revolutions at omega = 30 rad/s
+    "maxSteps": 1000000,
+    "stepsPerRenderUpdate": 20
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,                 # no Morris viscosity: nothing that dissipates
+    "allowNegativePressure": true,    # the spinning disc is in radial tension
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": true          # without it the disc cannot rotate (§6.5); varied by the tool
+  },
+
+  "Materials": [
+    {
+      "name": "disc",
+      "density0": 1000.0,
+      "eos": { "type": "linear" },    # p = K (rho / rho0 - 1)
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 1.0e7,
+        "poissonRatio": 0.3
+      }
+    }
+  ],
+
+  "Load": { "gravitation": [0.0, 0.0, 0.0] },
+
+  "Hourglass": { "alpha": 0.1 },      # the rate damper (CODE_DESCRIPTION §6.9); its work is booked into HE
+
+  # No Shifting card (off) and no Diffusion: shifting breaks the conservation of momentum.
+
+  # The particles, with the initial velocity; written by tools/angular_momentum.py --write-particles.
+  # Their block below gives only the material and the colour, and its start, end and shape
+  # the lattice the tool lays.
+  "ParticlesFile": "data/particles/spinning_disc_elastic.nc",
+
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "disc",
+      "start": [0.4, 0.4, 0.05],
+      "end": [0.6, 0.6, 0.0501],      # one particle layer in z (plane strain)
+      "shape": { "type": "circle", "radius": 0.1 },   # centre: the block centroid (0.5, 0.5)
+      "velocity": [0.0, 0.0, 0.0],    # the velocity is in the ParticlesFile
+      "density": 1000.0,
+      "color": [200, 120, 60]
+    }
+  ]
+}

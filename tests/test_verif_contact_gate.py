@@ -11,7 +11,7 @@ gates a pair across two object ids: a stress pair force that pulls the pair toge
 (f . r_hat < 0) is dropped, one that pushes it apart is passed whole, and no hourglass or Morris
 term is passed.  Until 2026-10-18 the passed force was projected onto the pair direction,
 f <- max(f . r_hat, 0) r_hat, which cuts the force a solid passes in uniaxial compression
-(reports/mesh_boundary_stage5_2026-10-18.md).  A second question is
+(reports/mesh_boundary_investigations_2026-10.md (Part VI)).  A second question is
 what makes a band of failed particles traction-free, which decides whether a crack can open.
 
 Test 1, two bars in collinear impact.  Two identical plane-strain elastic blocks, 0.2 x 0.06 m,
@@ -34,19 +34,33 @@ being antisymmetric.
 Test 2, a pulled bar with a failed band (no gate).  A plane-strain block, 0.2 x 0.4 m,
 dx0 = 0.01 m, pulled along y by displacement constraints on its end rows to 0.5% over a 0.1 s ramp
 (elastic everywhere).  A band of rows at mid-height is set to D = 1 at the start; the material
-carries a Johnson-Cook damage card that never initiates elsewhere (D1 = 100), so the band has no
-tensile pressure and, through linear plasticity whose yield stress is scaled by 1 - D, no
-deviator.  The top grip force, averaged over the second half of the ramp, against the intact bar:
+carries a Johnson-Cook damage card with D1 = 1e-6, which initiates wherever the material flows
+plastically.  The yield stress (1 GPa, linear plasticity) is scaled by 1 - D, so only the band
+flows, and the band has no tensile pressure and no deviator.  Until 2026-10-21 the card had
+D1 = 100, but linear plasticity leaves eps0_dot at 0, the damage step's rate term was then NaN,
+and the failure strain was its floor of 1e-6 (CODE_DESCRIPTION §6.7): the numbers below were
+measured with that, and D1 = 1e-6 reproduces them bit for bit.  With D1 = 100 honoured, the
+five-row band carried 3.0% of the intact force (one run, 2026-10-21; band D at least 0.985,
+D up to 0.09 outside it from the ALE transport of D), which this test does not explain.  The top grip force, averaged over the second half of the ramp, against the intact bar:
 
-    band rows    1      3      5
-    force ratio  0.84   0.14   0.000
+    band rows    1      3      5      7
+    force ratio  0.84   0.14   0.000         (until 2026-10-28)
+    force ratio  0.78   0.22   0.054  -0.000  (since 2026-10-28, the laptop GPU)
+
+The change on 2026-10-28 is the gate of the delta-SPH diffusion across failed particles
+(CODE_DESCRIPTION §6.2; the test kit sets delta = 0.1).  Before it, the diffusion filled the failed
+particles with density drained from the faces, so that their volumes stayed small, the faces'
+neighbourhoods stayed truncated, and a five-row band was traction-free.  Without the diffusion
+term at all the ratios are 0.85, 0.40, 0.026 and 0.002, close to those with the gate: the
+five-row zero came from the diffusion.
 
 A failed particle does not transmit tension in the pair form: an intact particle's own-stress term
 sigma_i sum_j w_j grad W_ij cancels over its complete neighbourhood, failed neighbours included,
 and the failed particles, carrying no stress, follow the faces.  What carries load across a narrow
 band is the intact pairs that reach across it: rows 2 dx0 apart across a one-row band, the pairs
-through the middle row of a three-row band.  At h = 3 dx0 a band must be about five rows (2h - dx0)
-wide to be traction-free.  Isolated failed particles therefore never open a crack.  (A gate that
+through the middle row of a three-row band.  At h = 3 dx0 a band must be about seven rows
+(2h + dx0) wide to be traction-free; a five-row band still passes 5% through the failed particles
+inside the faces' support.  Isolated failed particles therefore never open a crack.  (A gate that
 removed tension across failed pairs as well was tried on 2026-10-07 and made things worse: the
 failed particles then stayed behind while the faces still counted them in their velocity
 gradient, and the grip force became -1.7 and -3.2 times the intact one for three- and five-row
@@ -113,7 +127,7 @@ def _pull(band_rows):
     mat = sd.materials[0]
     mat.damage_type = DAMAGE_JOHNSON_COOK
     dp = np.zeros(24, np.float32)
-    dp[0], dp[5] = 100.0, 1.0          # D1 = 100: never initiates; u_f = 1 m
+    dp[0], dp[5] = 1.0e-6, 1.0         # D1 = 1e-6: initiates where it flows; u_f = 1 m
     mat.damage_params = dp
     sd.pst_mode, sd.pst_ma_mode, sd.pst_ma_fixed, sd.pst_clamp = "colle", "fixed", 0.05, "displacement"
     y = sd.positions[:, 1]
@@ -166,15 +180,16 @@ class TestContactGate(unittest.TestCase):
 
     def test_failed_band_width(self):
         f_intact = _pull(0)
-        ratios = {rows: _pull(rows) / f_intact for rows in (1, 3, 5)}
+        ratios = {rows: _pull(rows) / f_intact for rows in (1, 3, 5, 7)}
         print(f"\nintact top force {f_intact:.4g} N per m of depth (mean over the 2nd half of the ramp)")
         for rows, r in ratios.items():
             print(f"  failed band of {rows} rows: force / intact = {r:+.3f}")
         # intact pairs reach across a one-row band and carry most of the load
         self.assertGreater(ratios[1], 0.5)
-        # a band wider than about 2h - dx0 is traction-free
-        self.assertLess(abs(ratios[5]), 0.02)
+        # a band wider than about 2h + dx0 is traction-free
+        self.assertLess(abs(ratios[7]), 0.02)
         self.assertLess(ratios[3], ratios[1])
+        self.assertLess(ratios[5], ratios[3])
 
 
 if __name__ == "__main__":

@@ -249,3 +249,133 @@ def analytical_fourier_rotating_patch_pressure(
             c_mn = -32.0 * (omega_z ** 2) / (m * n * (math.pi ** 2) * (k_m ** 2 + k_n ** 2))
             p += rho0 * c_mn * np.sin(k_m * x_star) * np.sin(k_n * y_star)
     return p.astype(np.float32)
+
+
+def make_orthotropic_solver(
+    lower: Tuple[float, float, float] = (0.0, 0.0, 0.0),
+    size: Tuple[float, float, float] = (0.2, 0.2, 0.01),
+    dx0: float = 0.01,
+    dim_mode: int = 1,
+    density0: float = 2000.0,
+    E1: float = 1.0e10,
+    E2: float = 1.0e10,
+    E3: float = 1.0e10,
+    nu12: float = 0.2,
+    nu23: float = 0.2,
+    nu31: float = 0.2,
+    G12: float = 4.0e9,
+    G23: float = 4.0e9,
+    G31: float = 4.0e9,
+    material_frame: Optional[np.ndarray] = None,
+    boundary: str = "open",
+    pst_enabled: bool = False,
+    kernel_correction: bool = True,
+    hourglass_alpha: float = 0.0,
+    viscosity: float = 0.0,
+    damage_dict: Optional[Dict[str, Any]] = None,
+    eos_type: int = 0,  # EOS_LINEAR by default
+    eos_dict: Optional[Dict[str, Any]] = None,
+    device: str = "cuda:0",
+) -> WarpSPHSolver:
+    from warp_sph.material_cards import derive_orthotropic_elasticity
+    from warp_sph.materials import DAMAGE_ORTHOTROPIC, DAMAGE_NONE, EOS_LINEAR, EOS_MIE_GRUNEISEN
+    ortho_card = {
+        "type": "orthotropic",
+        "E1": E1, "E2": E2, "E3": E3,
+        "nu12": nu12, "nu23": nu23, "nu31": nu31,
+        "G12": G12, "G23": G23, "G31": G31,
+    }
+    if material_frame is not None:
+        ortho_card["materialFrame"] = material_frame.tolist() if isinstance(material_frame, np.ndarray) else material_frame
+    ortho_data = derive_orthotropic_elasticity(ortho_card, density0, "test_ortho")
+
+    lower_arr = np.array(lower, dtype=np.float64)
+    size_arr = np.array(size, dtype=np.float64)
+    pts = lattice_points(lower_arr, size_arr, dx0, dim=3)
+    n_p = len(pts)
+    v_cell = (dx0 ** 3) if dim_mode == 0 else (dx0 ** 2)
+    mass_i = density0 * v_cell
+
+    velocities = np.zeros((n_p, 3), dtype=np.float32)
+    masses = np.full(n_p, mass_i, dtype=np.float32)
+    vols = np.full(n_p, v_cell, dtype=np.float32)
+    densities = np.full(n_p, density0, dtype=np.float32)
+    obj_ids = np.zeros(n_p, dtype=np.int32)
+    mat_ids = np.zeros(n_p, dtype=np.int32)
+    colors = np.full((n_p, 4), [0.8, 0.4, 0.1, 1.0], dtype=np.float32)
+
+    R_init = ortho_data["material_frame"]
+    frames = np.tile(R_init, (n_p, 1, 1)).astype(np.float32)
+
+    if eos_type == EOS_MIE_GRUNEISEN:
+        ed = eos_dict or {}
+        c0_mg = float(ed.get("c0", 3000.0))
+        s_mg = float(ed.get("s", 1.4))
+        gamma0_mg = float(ed.get("gamma0", 0.85))
+        eos_params = [c0_mg, density0, s_mg, gamma0_mg, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] + [0.0] * 10
+        c0_record = c0_mg
+    else:
+        eos_params = [ortho_data["c_p_max"], 0.0, 1.0, ortho_data["K_eff"]] + [0.0] * 16
+        c0_record = float(ortho_data["c_p_max"])
+
+    mat_record = MaterialRecord(
+        name="test_ortho",
+        mat_id=0,
+        density0=float(density0),
+        c0=c0_record,
+        G=float(ortho_data["c_p_max"]),
+        K=float(ortho_data["K_eff"]),
+        is_solid=True,
+        eos_type=eos_type if eos_type != 0 else EOS_LINEAR,
+        eos_params=eos_params,
+        plasticity_type=PLASTICITY_NONE,
+        plasticity_params=[0.0] * 10,
+        damage_type=DAMAGE_ORTHOTROPIC if damage_dict is not None else DAMAGE_NONE,
+        is_orthotropic=True,
+        ortho_C=ortho_data["C"],
+        ortho_S=ortho_data["S"],
+        material_frame=R_init,
+        c_p_max=ortho_data["c_p_max"],
+        ortho_damage=damage_dict,
+    )
+
+    domain_margin = 4.0 * dx0
+    domain_start = lower_arr - domain_margin
+    domain_end = lower_arr + size_arr + domain_margin
+    h = 3.0 * dx0
+
+    sd = SceneData(
+        domain_start=domain_start,
+        domain_end=domain_end,
+        particle_radius=dx0 / 2.0,
+        dx0=dx0,
+        support_radius_factor=6.0,
+        h=h,
+        dim_mode=dim_mode,
+        boundary_type=boundary,
+        axi_r_min=dx0 / 2.0,
+        z_layer=dx0,
+        cfl=0.3,
+        duration=1.0,
+        max_steps=10000,
+        solver_type="hypoElastic",
+        density0=density0,
+        c0=ortho_data["c_p_max"],
+        gamma_eos=1.0,
+        materials=[mat_record],
+        pst_enabled=pst_enabled,
+        kernel_correction=kernel_correction,
+        hourglass_alpha=hourglass_alpha,
+        viscosity=viscosity,
+        num_particles=n_p,
+        positions=pts.astype(np.float32),
+        velocities=velocities,
+        masses=masses.astype(np.float32),
+        volumes=vols.astype(np.float32),
+        densities=densities,
+        object_ids=obj_ids,
+        mat_ids=mat_ids,
+        colors=colors,
+        material_frames=frames,
+    )
+    return WarpSPHSolver(sd, device=device)

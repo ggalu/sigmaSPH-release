@@ -1,0 +1,180 @@
+# ==============================================================================
+# Chocron et al. (2019) aluminium sphere into 150 MPa concrete -- full 3D, dx0 = 1 mm,
+# HJC concrete with the Grady-Kipp tension card (example E4 of the CPC article)
+# ==============================================================================
+# The quarter deck 08-00_hvi_3d_quarter_al_concrete150_chocron_gk.json made full 3D: the mirror
+# planes y = 0 and z = 0 are removed and both blocks are extended to negative y and z on the same
+# lattice (sites at +-0.5, +-1.5, ... mm), so that the particles are the quarter's and their
+# mirror images. Everything else (materials, Grady-Kipp card, numerics, duration) is the quarter
+# deck's; read its header for the configuration, the sources (Kim et al. 2025, after Chocron et
+# al. 2019) and the cost. The full model has about 1.7 M particles, the count of Kim et al. at
+# their own spacing. Without mirror planes a flaw is no longer mirrored, so no fragment has its
+# shape forced at a plane (the --quarter flag of tools/fragment_distribution.py is not used).
+#
+# The hourglass damper amplitude alpha = 2.0 is the quarter deck's. The CPC plan (stage 4, E4)
+# chooses alpha by the rule formulated from the cantilever (E2); the main run of the article sets
+# it then. Unit system: mm, ms, GPa (density in kg/mm^3, velocity in mm/ms = m/s).
+# ==============================================================================
+
+{
+  "Domain": {
+    "particleRadius": 0.5,            # dx0 = 1 mm, Kim et al.'s own spacing
+    "supportRadiusFactor": 6.0,       # kernel support 3 dx0 = 3 mm
+    "planeStrain": false,
+    "boundary": "open"                # unbounded hashed neighbour search, no walls
+  },
+
+  "Time": {
+    "CFL": 0.3,
+    "duration": 1.103,                # contact at ~3 us (the sphere starts 2 h = 6 mm clear),
+                                      # so this is 1.1 ms after impact.  The crater of the
+                                      # 80 mm comparison is read at 0.1 ms; the fragment
+                                      # pattern at 2 mm was fixed from 0.1 ms on.
+    "maxSteps": 400000,               # ~2x the 2 mm deck's steps; a ceiling, not a target
+    "stepsPerRenderUpdate": 20,
+    "pairSoundSpeed": "off"           # acoustic dt from CFL h / c_p; the pair estimate reads
+                                      # nonsense across the Al/concrete interface (6.9)
+  },
+
+  "Erosion": {
+    "mode": "cap",                    # volume ratio clamped into [0.3, 5]: bounds the EOS of a
+    "minVolumeRatio": 0.3,            # particle that runs away, without removing it
+    "maxVolumeRatio": 5.0
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,                 # no Morris viscosity in a solid
+    "allowNegativePressure": true,    # the EOS may go into tension; the damage decides what
+                                      # tension is carried
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false,
+
+    # von Neumann-Richtmyer bulk viscosity q = C_Q rho l^2 (div v)^2, compression only.
+    "bulkViscosity": {
+      "quadratic": 1.5,
+      "lengthScale": "dx0"
+    },
+
+    # Monaghan pairwise viscosity, approaching pairs only, so it does not resist a crack
+    # opening.  beta is the contact penalty at the 2 km/s interface.
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+
+  "Materials": [
+    {
+      "name": "projectile",
+      "library": "aluminium_kim2025"  # Kim et al. Table 2: JC + Mie-Grueneisen, c0 5.3, s 1.5
+    },
+    {
+      "name": "plate",
+      "library": "concrete_hjc_150",  # HJC compaction EOS, strength and damage, Table 5
+      "damage": {
+        # The Grady-Kipp tension card (DAM003).  HJC keeps compression; tension goes to
+        # Weibull flaws that each particle draws at the start and that grow at a finite
+        # crack speed.  Merged onto the library HJC damage card (D1, D2, EFMIN).
+        "tension": {
+          "model": "gradyKipp",
+          "m": 8.0,                   # Weibull modulus: the flaw-strength scatter, and with it
+                                      # the size effect (V_ref/V)^(1/m).  An assumption from the
+                                      # 5-12 range quoted for concrete, not a sourced value.
+          "referenceVolume": 5.301e6, # mm^3, a 150 x 300 mm cylinder: the specimen on which the
+                                      # eos tensileStrength T = 7.59 MPa is taken as the weakest-
+                                      # flaw strength.  At 1 mm a particle is 1 mm^3, so its
+                                      # weakest flaw is stronger than at 2 mm by 8^(1/8) = 1.30.
+          "crackSpeedFactor": 0.4,    # c_g = 0.4 c_l = 1.59 km/s
+          "seed": 1,                  # the flaw draw; another seed is another sample of the
+                                      # same concrete
+          "flawCap": false            # Benz-Asphaug's cap D_t <= n_act/n OFF: with it the crack
+                                      # bands stay partially damaged and the 2 mm plate stayed
+                                      # one connected body (80%); without it cracks separate
+                                      # what lies on either side.  A deliberate departure.
+        }
+      }
+    }
+  ],
+
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0]
+  },
+
+  "Diffusion": {
+    "delta": 0.1,                     # delta-SPH density diffusion; switched off across a
+                                      # cracked bond (D_t >= 0.99) by the solver itself
+    "pairs": "sameMaterial"
+  },
+
+  "Shifting": {
+    "enabled": true,
+    "aleEnergyConservative": true,    # global fix-up of the non-conservative ALE advection of
+                                      # e_int (16.1); on for every Chocron deck
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.005,
+    "aleMomentum": true,
+    "aleHistory": true                # D_c, mu_max and D_t move with a shifted particle; the
+                                      # flaws do not (they belong to the material)
+  },
+
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle"
+    }
+  },
+
+  "Output": {
+    "netcdf": true,                   # damage_t (tensile damage) and flaw_eps_min (each
+                                      # particle's weakest-flaw strain) are written with the
+                                      # usual fields
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 5,
+    "colorField": "damageTension",    # the GUI shows D_t: the cracks
+    "cameraMode": "front"
+  },
+
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "projectile",
+      "start": [-31.41, -12.5, -12.5],# lattice box around the sphere; sites at +-0.5, +-1.5 mm
+      "end": [-5.999, 12.701, 12.701],
+      "translation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "velocity": [2000.0, 0.0, 0.0], # 2 km/s along +x
+      "density": 2.71e-06,
+      "color": [210, 120, 60],
+      "shape": {
+        "type": "sphere",
+        "radius": 12.7,
+        "center": [-18.7, 0.0, 0.0]   # surface 6 mm = 2 h in front of the plate
+      }
+    },
+    {
+      "objectId": 1,
+      "material": "plate",
+      "start": [0.5, -149.5, -149.5],
+      "end": [24.001, 150.001, 150.001],
+      "translation": [0.0, 0.0, 0.0],
+      "scale": [1.0, 1.0, 1.0],
+      "velocity": [0.0, 0.0, 0.0],
+      "density": 2.7e-06,
+      "color": [160, 160, 175],
+      "shape": {
+        "type": "cylinder",           # the Ø300 mm plate, 24 mm thick, face at x = 0
+        "radius": 150.0,
+        "axis": "x",
+        "center": [12.0, 0.0, 0.0]
+      }
+    }
+  ]
+}

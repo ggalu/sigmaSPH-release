@@ -4,9 +4,9 @@
 Plot Force vs Displacement Curve for Constraints in sigmaSPH.
 
 Usage:
-    python3 tools/plot_force_displacement.py --csv tensile_axi_dogbone_constraints.csv
+    python3 tools/plot_force_displacement.py --csv 02-00_tensile_axi_dogbone_constraints.csv
     or
-    python3 tools/plot_force_displacement.py --scene tensile_axi_dogbone
+    python3 tools/plot_force_displacement.py --scene 02-00_tensile_axi_dogbone
 
 Produces a high-resolution PNG figure showing:
   1. Force vs Displacement (with elastic stiffness fit, yield, and ultimate tensile load)
@@ -157,7 +157,7 @@ def main():
         if args.scene:
             csv_path = f"{args.scene}_constraints.csv"
         else:
-            csv_path = "tensile_axi_dogbone_constraints.csv"
+            csv_path = "02-00_tensile_axi_dogbone_constraints.csv"
 
     out_png = args.output
     analyze_and_plot(csv_path, out_png, u_unit=args.units_u, f_unit=args.units_f, t_unit=args.units_t)

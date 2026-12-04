@@ -5,7 +5,7 @@ Validation Test 2: The 2D Rotating Patch Fluid Test.
 Physical benchmark:
 A 2D square patch (1 m x 1 m) of weakly compressible fluid (water, Tait EOS, c0 = 35 m/s)
 initially endowed with a solid-body rotation omega_z = 5.0 rad/s
-(data/scenes/rotating_patch_dsph.json).
+(data/scenes/23-01_rotating_patch_dsph.json).
 
 Analytical reference:
 In continuum fluid mechanics (Morris 1996, Collé et al. 2019), the centrifugal acceleration
@@ -26,6 +26,8 @@ This test verifies:
 import os
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testkit_files import scene  # noqa: E402  (the decks the tests read)
 import numpy as np
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,7 +43,7 @@ from warp_sph import WarpSPHSolver
 class TestRotatingPatchValidation(unittest.TestCase):
     def test_rotating_patch_pressure_and_stability(self):
         """Validate rotating patch initial pressure field and dynamic stability."""
-        deck_path = os.path.join(_REPO_ROOT, "data", "scenes", "rotating_patch_dsph.json")
+        deck_path = scene("23-01_rotating_patch_dsph.json")
         self.assertTrue(os.path.exists(deck_path), f"Deck not found at {deck_path}")
 
         solver = WarpSPHSolver(deck_path, device="cuda:0")
@@ -97,6 +99,46 @@ class TestRotatingPatchValidation(unittest.TestCase):
         self.assertLess(x_max, 2.7, f"Patch scattered too far right: x_max = {x_max:.3f}")
         self.assertGreater(y_min, 1.3, f"Patch scattered too far down: y_min = {y_min:.3f}")
         self.assertLess(y_max, 2.7, f"Patch scattered too far up: y_max = {y_max:.3f}")
+
+    def test_solid_block_rot_velocity(self):
+        """Verify that SolidBlocks rotVelocity imparts v = omega x r without pressure pre-compression."""
+        import json, tempfile
+        from warp_sph.scene_loader import strip_json_comments
+        deck_path = scene("04-00_spinning_disc_elastic.json")
+        with open(deck_path) as f:
+            deck = json.loads(strip_json_comments(f.read()))
+        deck.pop("ParticlesFile", None)
+        deck["Domain"]["particleRadius"] = 0.005
+        deck["SolidBlocks"][0]["rotVelocity"] = [0.0, 0.0, 30.0]
+        fd, path = tempfile.mkstemp(suffix=".json", prefix="disc_rot_")
+        with os.fdopen(fd, "w") as f:
+            json.dump(deck, f)
+        try:
+            solver = WarpSPHSolver(path, device="cuda:0")
+            x = solver.x.numpy()
+            v = solver.v.numpy()
+            rho = solver.m.numpy() / solver.V.numpy()
+
+            # 1. Density must stay unperturbed (1000 kg/m^3)
+            np.testing.assert_allclose(rho, 1000.0, rtol=1e-5,
+                                       err_msg="Solid block density was erroneously modified by fluid Tait pressure")
+
+            # 2. Velocity must match v = omega x r with right-hand rule about z (+omega counter-clockwise),
+            #    r taken from the mass centre of the laid particles (since 2026-10-28; the box centre,
+            #    used before, lies dx0/2 off the lattice and gave the disc a net momentum)
+            m = solver.m.numpy().astype(np.float64)
+            centroid = (m[:, None] * x).sum(0) / m.sum()
+            r = x - centroid
+            v_expected = np.column_stack([-30.0 * r[:, 1], 30.0 * r[:, 0], np.zeros_like(r[:, 0])])
+            err_v = np.linalg.norm(v - v_expected, axis=1).max()
+            self.assertLess(err_v, 1e-4, f"Velocity max error {err_v:.3e} exceeds tolerance")
+
+            # 3. The rotation carries no net momentum
+            P = np.abs((m[:, None] * v).sum(0)).max()
+            P_scale = m.sum() * 30.0 * np.sqrt((r[:, :2] ** 2).sum(1).mean())
+            self.assertLess(P / P_scale, 1e-6, f"net momentum {P / P_scale:.2e} of the momentum scale")
+        finally:
+            os.remove(path)
 
 
 if __name__ == "__main__":

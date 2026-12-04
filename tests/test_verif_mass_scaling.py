@@ -14,7 +14,7 @@ response changes only through the inertia.  The test checks three things.
    untouched; each refused case raises.
 2. With massScaling 1 the dump of tensile2d_elastic after 100 steps is bit-identical to the
    dump without the key.
-3. The physics: the free plane-strain bar of oscillation.json, run with s = 1 and with s = 4
+3. The physics: the free plane-strain bar of 03-02_oscillation.json, run with s = 1 and with s = 4
    and its initial velocity divided by sqrt(4).  The period must double (T ~ sqrt(rho)) to
    within 1%, and the peak kinetic energy, s (v0/sqrt(s))^2 = v0^2, must be unchanged to within
    1%, which is the statement that the strain amplitude is unchanged.  The same number of steps
@@ -26,6 +26,8 @@ import os
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testkit_files import scene  # noqa: E402  (the decks the tests read)
 
 import numpy as np
 
@@ -110,7 +112,7 @@ class TestMassScaling(unittest.TestCase):
                 apply_mass_scaling(d)
 
     def test_factor_one_is_bit_identical(self):
-        src = os.path.join(ROOT, "data", "scenes", "tensile2d_elastic.json")
+        src = scene("00-00_tensile2d_elastic.json")
         with open(src) as f:
             text = f.read()
         self.assertNotIn("massScaling", text)
@@ -125,7 +127,7 @@ class TestMassScaling(unittest.TestCase):
                 np.testing.assert_array_equal(a[k], b[k], err_msg=k)
 
     def test_oscillation_period(self):
-        with open(os.path.join(ROOT, "data", "scenes", "oscillation.json")) as f:
+        with open(scene("03-02_oscillation.json")) as f:
             base = json.load(f)
         res = {}
         with tempfile.TemporaryDirectory() as tmp:

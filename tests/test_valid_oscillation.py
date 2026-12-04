@@ -5,7 +5,7 @@ Validation Test 3: Hypoelastic Bar Longitudinal Oscillation.
 Physical benchmark:
 A 1.0 m x 0.12 m hypoelastic bar in plane strain (E = 10 MPa, nu = 0.3, rho = 1000 kg/m^3)
 endowed with an initial linear velocity profile v_x(x) = div_vel * (x - x_c) corresponding
-to uniform initial strain rate (data/scenes/oscillation.json).
+to uniform initial strain rate (data/scenes/03-02_oscillation.json).
 
 Analytical reference:
 The bar oscillates freely in its fundamental longitudinal acoustic mode.
@@ -27,6 +27,8 @@ identifies the kinetic energy oscillation period, and asserts:
 import os
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testkit_files import scene  # noqa: E402  (the decks the tests read)
 import numpy as np
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,7 +42,7 @@ from warp_sph import WarpSPHSolver
 class TestOscillationValidation(unittest.TestCase):
     def test_hypoelastic_bar_oscillation_period_and_energy(self):
         """Validate dynamic longitudinal vibration frequency and reversible energy conversion."""
-        deck_path = os.path.join(_REPO_ROOT, "data", "scenes", "oscillation.json")
+        deck_path = scene("03-02_oscillation.json")
         self.assertTrue(os.path.exists(deck_path), f"Deck not found at {deck_path}")
 
         solver = WarpSPHSolver(deck_path, device="cuda:0")

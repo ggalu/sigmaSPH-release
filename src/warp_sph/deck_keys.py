@@ -55,6 +55,14 @@ def _zero(v) -> bool:
         return False
 
 
+def _z_rotation(v) -> bool:
+    """[0, 0, omega]: the loader applies only the z component of rotVelocity (CODE_DESCRIPTION 9)."""
+    try:
+        return len(v) == 3 and float(v[0]) == 0.0 and float(v[1]) == 0.0 and float(v[2]) == float(v[2])
+    except (TypeError, ValueError):
+        return False
+
+
 _UNSET = object()
 
 
@@ -77,6 +85,10 @@ def _k(pattern, paths, pred=None, reason="", default="", meaning="", attr=None, 
 
 
 KEYS = [
+    # ------------------------------------------------ Base & Override (derived decks)
+    _k("Base", ALL, default="", meaning="path to the base scene deck relative to this deck", attr=None),
+    _k("Override*", ALL, default="{}", meaning="dotted key overrides applied to the base scene deck", attr=None),
+
     # ---------------------------------------------------------------- Domain
     _k("Domain.start", ALL, default="[0, 0, 0]",
        meaning="lower corner of the domain box; under 'open' it bounds nothing, under 'reflect' "
@@ -166,14 +178,72 @@ KEYS = [
        meaning="only true: the volume's rounding residual is carried"),
     _k("Solver.objectiveRate", SOLID, _one_of("jaumann"), "only the Jaumann rate is implemented",
        default='"jaumann"', meaning="only the Jaumann rate"),
-    _k("Solver.lEigTol", SOLID, _equals(0.1),
-       "the kernel-correction eigenvalue guard is fixed at 0.1", default="0.1",
-       meaning="only 0.1: eigenvalue guard of the velocity-gradient correction"),
+    _k("Solver.lEigTol", SOLID,
+       lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0.0,
+       "Solver.lEigTol must be a number greater than zero", default="0.1",
+       meaning="tolerance tol of the eigenvalue guard of the velocity-gradient correction (full, "
+               "and rpic with rpicGuard 'eig'): a particle with lambda_min(E) < tol keeps the bare "
+               "gradient, one above 2 tol is corrected in full, smoothstep between; a value other "
+               "than 0.1 is refused with another rpicGuard, which does not use it "
+               "(plans/PLAN_rpic_tolerance_cube_2026-10-29.md); with kernelCorrection 'congruence' "
+               "it sets the same band, in which the gain of C G M follows the guard of 'full'"),
     _k("Solver.dampingCoefficient", SOLID, default="0",
        meaning="velocity damping -c v, for dynamic relaxation", attr="damping", check=0.0),
-    _k("Solver.kernelCorrection", SOLID, default="false",
-       meaning="correct the velocity gradient with the regularised inverse of the moment matrix",
-       attr="kernel_correction", check=False),
+    _k("Solver.kernelCorrection", SOLID, _one_of(False, True, "off", "full", "rpic", "congruence", "contractive"),
+       "Solver.kernelCorrection must be 'off' (false), 'rpic', 'congruence', 'contractive' or 'full' (true)",
+       default="false",
+       meaning="velocity-gradient correction: 'off' (bare SPH), 'full' (regularised inverse of the "
+               "moment matrix), 'rpic' (only the spin of a rigid rotation, without an inverse), "
+               "'congruence' (C G M with M = E^-1/2 w(E)^1/2 and C = E M, from one eigensolution of E) or "
+               "'contractive' (contractive congruence E_s G with neighborhood angular velocity spin: "
+               "sym(G) = 0 under rigid rotation without eigenvalue division; "
+               "plans/PLAN_contractive_congruence_corotational_2026-11-01.md)",
+       attr="kernel_correction", check="off"),
+    _k("Solver.rpicGuard", SOLID, _one_of("eig", "none", "kmin", "ratio", "count"),
+       "Solver.rpicGuard must be 'eig', 'none', 'kmin', 'ratio' or 'count'", default='"eig"',
+       meaning="guard of the rpic correction (only with kernelCorrection 'rpic'): 'eig' blends by "
+               "the smallest eigenvalue of E as the full correction does; 'none' (for diagnosis "
+               "only), 'kmin' (a bound of the smallest eigenvalue of K), 'ratio' (the size of the "
+               "correction against the bare gradient) and 'count' (the neighbour count) need no "
+               "eigenvalues (plans/PLAN_rpic_stability_2026-10-28.md)"),
+    _k("Solver.rpicForce", SOLID, default="false",
+       meaning="with kernelCorrection 'rpic': the stress pair force uses sigma + beta S, with a "
+               "skew S chosen so that the force is the adjoint of the rpic velocity gradient and "
+               "exerts no torque where beta = 1; refused in axisymmetry, with Contact.bodies unless "
+               "Contact.gateKinematics is set, and with boundary particles behind a mesh body "
+               "(CODE_DESCRIPTION 6.5, reports/velocity_gradient_corrections_2026-10-29.md §5.1)",
+       attr="rpic_force", check=False),
+    _k("Solver.fullForce", SOLID, default="false",
+       meaning="with kernelCorrection true: the stress pair force uses s L, L the regularised inverse "
+               "that the full correction applies to the velocity gradient, so that the force is the "
+               "adjoint of the corrected gradient (Bonet and Lok 1999) and exerts no torque where no "
+               "direction of L is regularised; with kernelCorrection 'congruence' it uses C s M, the "
+               "adjoint of C G M, which exerts no torque on any particle; under "
+               "Contact.gateKinematics L (or C and M) is formed from the "
+               "moment matrix of the pairs of the particle's own body; refused in axisymmetry, with "
+               "Contact.bodies unless Contact.gateKinematics is set, and with boundary particles "
+               "behind a mesh body (CODE_DESCRIPTION 6.5, plans/PLAN_rpic_vs_full_2026-10-29.md)",
+       attr="full_force", check=False),
+    _k("Solver.rotationCompletion", SOLID, default="false",
+       meaning="with kernelCorrection true, in 3D: the rotation-completed guarded correction "
+               "G L + Omega (I - E_s L), with L the regularised inverse of the full correction and "
+               "Omega the spin of the rpic solve (tr E_s I - E_s) omega = axial(G - G^T) of the "
+               "uncorrected gradient G; the added term vanishes where the guard does not act (E_s L = I) "
+               "and is switched off where that solve is singular (a collinear stencil); it restores "
+               "the exact rigid rotation on a sheet one particle thick, which the guard alone gets "
+               "wrong; the force is that of the full correction (Solver.fullForce), which is not the "
+               "adjoint of the added term; refused in 2D and axisymmetry (CODE_DESCRIPTION 6.5)",
+       attr="rotation_completion", check=False),
+    _k("Solver.riemannSolver", SOLID, default="false",
+       meaning="pairwise approximate acoustic Riemann solver along the pair line of centres",
+       attr="riemann_solver", check=False),
+    _k("Solver.riemannSoundSpeed", SOLID, _one_of("reference", "current"),
+       "Solver.riemannSoundSpeed must be 'reference' or 'current'", default='"reference"',
+       meaning="the wave speed in the impedance rho c of the Riemann solver: 'reference', the "
+               "material's fixed c_p = sqrt((K + 4/3 G) / rho0); 'current', the particle's present "
+               "signal speed for the state-dependent EOS (low density foam, Mie-Grueneisen, HJC, "
+               "the same speeds that bound the time step), c_p for the others (CODE_DESCRIPTION 6.8)",
+       attr="riemann_sound_speed", check="reference"),
     _k("Solver.bulkViscosity.quadratic", SOLID, default="0",
        meaning="C_Q of the von Neumann-Richtmyer q = C_Q rho l^2 (div v)^2 in compression",
        attr="bulk_q", check=0.0),
@@ -189,6 +259,8 @@ KEYS = [
        meaning="epsilon of mu_ij = h v.r / (r^2 + epsilon h^2)", attr="av_eps", check=0.01),
     _k("Solver.stiffness", ALL, default="c0^2 rho0 / gamma",
        meaning="used only for the rotating patch's initial pressure field"),
+    _k("Solver.acceptWarnings", SOLID, default="[]",
+       meaning="list of deck_check warning codes that this deck intentionally accepts"),
     # ------------------------------------------------------------------ Load
     _k("Load.gravitation", ALL, default="[0, 0, 0]", meaning="body acceleration",
        attr="gravity", check=[0.0, 0.0, 0.0]),
@@ -236,6 +308,12 @@ KEYS = [
        attr="pst_ma_mode", check="local"),
     _k("Shifting.maFixed", SOLID, default="0.1", meaning="the fixed Mach number",
        attr="pst_ma_fixed", check=0.1),
+    _k("Shifting.pairs", SOLID, _one_of("all", "sameMaterial"),
+       "Shifting.pairs must be 'all' or 'sameMaterial'", default='"all"',
+       meaning="the neighbours the shift, the surface indicator lambda and its gradient are "
+               "summed over: 'all', or 'sameMaterial', so that a material interface acts on the "
+               "shift as a free surface and no particle is moved into a body of another material",
+       attr="pst_pairs", check="all"),
     _k("Shifting.surfaceShift", SOLID, _one_of("tangential", "none"),
        "the surface shift is 'tangential' or 'none'", default='"tangential"',
        meaning='"tangential", or "none": no shift for lambda below lambdaHi',
@@ -250,6 +328,9 @@ KEYS = [
     _k("Shifting.aleHistory", SOLID, default="true",
        meaning="ALE transport of the deviatoric stress, the history variables and e_int "
                "", attr="pst_ale_history", check=True),
+    _k("Shifting.aleEnergy", SOLID, default="true",
+       meaning="ALE transport of e_int into the particle state; if false, banked in ie_ale without modifying e_int",
+       attr="pst_ale_energy", check=True),
     _k("Shifting.aleDiffusion", SOLID, default="1.0",
        meaning="xi of the upwind diffusion of the e_int transport", attr="pst_ale_diffusion",
        check=1.0),
@@ -267,20 +348,47 @@ KEYS = [
     _k("Shifting.normal", SOLID, _one_of("gradlam"),
        "only the grad-lambda surface normal is implemented", default='"gradlam"',
        meaning="only the grad-lambda surface normal"),
-    _k("Shifting.initialRelaxation", ALL, _zero, "the initial relaxation is not implemented",
-       default="0", meaning="must be 0: not implemented"),
-    _k("Shifting.initialRelaxationTolerance", NONE, None,
-       "the initial relaxation is not implemented", meaning="not implemented"),
-    _k("Shifting.gripHold", ALL, _zero, "the grip hold is not implemented", default="0",
-       meaning="must be 0: not implemented"),
+    _k("Shifting.initialRelaxation", ALL, default="0",
+       meaning="at most this many passes of the shift's own drive, -beta h_i^2 S_i, applied to "
+               "the body at rest before t = 0, so that particles laid from a mesh start at a "
+               "fixed point of the shift", attr="pst_relax_steps", check=0),
+    _k("Shifting.initialRelaxationTolerance", ALL, default="0.03",
+       meaning="the relaxation stops when the largest h_i^2 |S_i| / dx_i falls below this",
+       attr="pst_relax_tol", check=0.03),
+    _k("Shifting.gripHold", ALL, default="0",
+       meaning="hold still the surface particles within this many of their own spacings of "
+               "a gripped particle", attr="pst_grip_hold", check=0.0),
     # ------------------------------------------------------------- Hourglass
-    _k("Hourglass.alpha", ALL, default="0", meaning="amplitude of the rate damper",
+    _k("Hourglass.alpha", ALL, default="0", meaning="amplitude of the rate damper, for every "
+       "material without its own hourglassAlpha; the damper acts within a material only",
        attr="hourglass_alpha", check=0.0),
-    _k("Hourglass.form", SOLID, _one_of("rate"),
-       "only the rate damper is implemented, not the viscous position-error forms",
-       default='"rate"', meaning="only the rate damper"),
-    _k("Hourglass.reanchorEvery", NONE, None,
-       "the reanchoring damper is not implemented", meaning="not implemented"),
+    _k("Hourglass.form", SOLID, _one_of("rate", "gnogA", "rayleigh", "mm_viscous", "epj_viscous"),
+       "Hourglass.form must be 'rate', 'rayleigh', 'gnogA', 'mm_viscous' or 'epj_viscous'",
+       default='"rate"', meaning='"rate", the rate damper, "rayleigh", the damper derived from the '
+       'dissipation function R = 1/4 sum K_ij delta_ij^2 (f = -dR/dv, so that it never adds '
+       'energy; src/warp_sph/hg_rayleigh.py), or "gnogA", the accumulated penalty '
+       'acceleration of Zhang et al. (2026, SPH-GNOG-A), rotated each step by the average rotation '
+       'of all particles, in place of the damper; "rayleigh" needs superTimeStepping.mode '
+       '"subcycle" and is refused with a per-particle smoothing length, boundary particles and a '
+       'kernel correction other than "off" or "full"; '
+       '"mm_viscous" and "epj_viscous" are the viscous position-error forms of Ganzenmueller '
+       '(2015) and Mohseni-Mofidi and Bierwisch (2021), gated with < 0 and <= 0, with alpha '
+       'carrying zeta, for the comparison study of the hourglass article '
+       '(src/warp_sph/hg_poserr.py; sub-stepped only, planar or axisymmetric, one smoothing '
+       'length, no boundary particles); '
+       '"gnogA" is refused with a damper amplitude, in '
+       'axisymmetry, with symmetry planes and with boundary particles behind a mesh body '
+       '(CODE_DESCRIPTION 6.9, plans/PLAN_rpic_vs_full_2026-10-29.md, step 4)',
+       attr="hourglass_form", check="rate"),
+    _k("Hourglass.xiG", SOLID, default="2",
+       meaning='the coefficient xi_G of the penalty of Hourglass.form "gnogA" (Zhang et al. 2026)',
+       attr="hourglass_xi_g", check=2.0),
+    _k("Hourglass.reanchorEvery", SOLID,
+       lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= -1,
+       "Hourglass.reanchorEvery must be an integer of at least -1", default="0",
+       meaning='with Hourglass.form "mm_viscous" or "epj_viscous": re-anchor the reference '
+               'configuration every n steps; 0 never; -1 whenever a pair has moved dx0/2 against '
+               'it (Ganzenmueller, EPJ ST 2015, section 4.2)'),
     _k("Hourglass.saturate", SOLID, _falsy, "the saturating damper is not implemented",
        default="false", meaning="must be false: not implemented"),
     _k("Hourglass.adaptive.*", NONE, None, "the adaptive hourglass controller is not implemented",
@@ -289,6 +397,31 @@ KEYS = [
        "only the 'subcycle' sub-stepping is implemented", default="off",
        meaning='"subcycle": the damper sub-stepped between two half kicks',
        attr="hg_sts_mode", check="off"),
+    _k("Hourglass.superTimeStepping.split", SOLID, _one_of("kick", "pre", "start"),
+       "Hourglass.superTimeStepping.split must be 'kick', 'pre' or 'start'", default='"kick"',
+       meaning='where the sub-stepped damper sits in the step: "kick", over dt between the two '
+               'half kicks; "pre", before the kick over (dt_prev + dt)/2, the stress of the step '
+               'being formed from the undamped velocity; "start", at the start of the step over '
+               'dt_prev, before the velocity gradient, the Strang splitting with the halves of '
+               'consecutive steps merged (the hourglass article, Section 4.6)'),
+    _k("Hourglass.superTimeStepping.integrator", SOLID, _one_of("explicit", "implicit"),
+       "Hourglass.superTimeStepping.integrator must be 'explicit' or 'implicit'",
+       default='"explicit"',
+       meaning='"explicit", forward Euler sub-steps; "implicit", one backward Euler step solved by '
+               'preconditioned conjugate gradients, for Hourglass.form "rayleigh" only (ignored '
+               'for the other forms), unconditionally stable and dissipative'),
+    _k("Hourglass.superTimeStepping.cgTol", SOLID, default="1e-5",
+       meaning='relative residual of the conjugate-gradient solve of the implicit integrator'),
+    _k("Hourglass.superTimeStepping.count", SOLID, _one_of("lattice", "measured"),
+       "Hourglass.superTimeStepping.count must be 'lattice' or 'measured'", default='"lattice"',
+       meaning='"lattice": the sub-step count from the fixed lattice rate alpha (c_p/h) S, times '
+               'the axis factor in axisymmetry; "measured": from the largest eigenvalue of the '
+               'damper operator, estimated by a warm-started power iteration every countEvery '
+               'steps, times countSafety'),
+    _k("Hourglass.superTimeStepping.countEvery", SOLID, default="5",
+       meaning='with count "measured": steps between two estimates of the largest eigenvalue'),
+    _k("Hourglass.superTimeStepping.countSafety", SOLID, default="1.3",
+       meaning='with count "measured": factor on the estimated largest eigenvalue'),
     _k("Hourglass.superTimeStepping.stages", SOLID, default="0 (automatic)",
        meaning="number of sub-steps, at most 32", attr="hg_sts_stages", check=0),
     _k("Hourglass.superTimeStepping.refreshGradV", SOLID, default="true",
@@ -315,6 +448,24 @@ KEYS = [
                'that pulls the pair together is dropped, one that pushes it apart is passed '
                'whole, and no hourglass or Morris term is passed (CODE_DESCRIPTION 6.8)',
        attr="contact_bodies", check="weld"),
+    _k("Contact.maxVolumeRatio", SOLID, default="0 (off)",
+       meaning="R > 0: the neighbour list leaves out a pair of two materials whose volumes differ "
+               "by more than the ratio R, so that an expanded detonation-product particle, which "
+               "keeps its smoothing length, does not dominate the sums of a metal particle "
+               "(CODE_DESCRIPTION 6.8)",
+       attr="contact_max_volume_ratio", check=0.0),
+    _k("Contact.gateKinematics", SOLID, default="false",
+       meaning="with Contact.bodies \"frictionless\": the velocity gradient and the volume "
+               "rate of a particle sum only over neighbours of its own body, so that the "
+               "sliding of another body is not read as strain; needs Solver.riemannSolver "
+               "or Monaghan's artificial viscosity to hold the bodies apart "
+               "(CODE_DESCRIPTION 6.8)",
+       attr="contact_gate_kinematics", check=False),
+    _k("Contact.penalty", SOLID, default="false",
+       meaning="with Contact.bodies \"frictionless\": replace the cross-body stress/Riemann pair "
+               "force with a symmetric reduced-mass normal spring-dashpot penalty force on "
+               "overlap r < dx0 (CODE_DESCRIPTION 6.8)",
+       attr="contact_penalty", check=False),
     # ------------------------------------------------------- Burn, Detonators
     _k("Burn.width", SOLID, default="1.5",
        meaning="b of the programmed burn's lighting-time fraction F1 = (t - t_l) D / (b L)"),
@@ -332,6 +483,20 @@ KEYS = [
     _k("Output.netcdf", ALL, default="false", meaning="write the AMBER NetCDF trajectory"),
     _k("Output.interval", ALL, default="1",
        meaning="frames every interval x stepsPerRenderUpdate steps"),
+    _k("Output.timeInterval", ALL, default="none",
+       meaning="frames every timeInterval of simulated time, at the first step that reaches "
+               "each multiple; replaces Output.interval for the NetCDF frames"),
+    _k("Output.restart", ALL, default="false",
+       meaning="with Output.netcdf, write the restart file <scene>_restart.nc beside the frames: "
+               "the complete state in device order, from which run_warp.py --restart continues "
+               "bit-identically (restart.py)"),
+    _k("Output.rpicDiagnostics", ALL, default="false",
+       meaning="with Output.netcdf, write per particle the diagnostics of the velocity-gradient "
+               "correction: beta, the smallest eigenvalue of E, the smallest eigenvalue and the "
+               "condition number of K, the size of the correction against the bare gradient, the "
+               "neighbour count, the rpic spin and the norm of the bare gradient"),
+    _k("Output.restartEvery", ALL, default="1",
+       meaning="write the restart with every restartEvery-th NetCDF frame, the first included"),
     _k("Output.mesh", ALL, default="true",
        meaning="with Output.netcdf, write the mesh bodies and shell bodies as triangle surfaces "
                "(mesh_<frame>.vtp and mesh.pvd), one file with each NetCDF frame"),
@@ -339,32 +504,41 @@ KEYS = [
     _k("Output.constraints", ALL, default="true",
        meaning="write the constraint force and displacement files"),
     _k("Output.constraintsInterval", ALL, default="1", meaning="steps between their rows"),
+    _k("Output.metrics", ALL, default="true",
+       meaning="write the global metrics <scene>_metrics.csv: the energy stores, the parts of IE, "
+               "the linear and the angular momentum (metrics_log.py)"),
+    _k("Output.metricsInterval", ALL, default="100", meaning="steps between its rows"),
     _k("Output.colorField", ALL, meaning="accepted and ignored (the viewer has its own options)"),
     _k("Output.cameraMode", ALL, meaning="accepted and ignored"),
     _k("Output.invisibleObjects", ALL, meaning="accepted and ignored"),
-    _k("Output.txt", ALL, _falsy, "the extended-XYZ dump is not implemented",
-       meaning="must be false: not implemented"),
+    _k("Output.txt", ALL, _falsy, "the extended-XYZ dump is unsupported; only NetCDF is supported",
+       meaning="must be false: unsupported (only NetCDF is supported)"),
     _k("Output.ply", ALL, _falsy, "the PLY dump is not implemented",
        meaning="must be false: not implemented"),
     _k("Output.obj", ALL, _falsy, "the OBJ dump is not implemented",
        meaning="must be false: not implemented"),
     _k("Output.frame", ALL, _falsy, "the PNG frames are not implemented",
        meaning="must be false: not implemented"),
-    _k("Output.relaxationNetcdf", ALL, _falsy, "the relaxation output is not implemented",
-       meaning="must be false: not implemented"),
+    _k("Output.relaxationNetcdf", ALL, default="false",
+       meaning="write the passes of initialRelaxation, with each particle's residual, to "
+               "<scene>_relaxation_warp.nc", attr="relax_netcdf", check=False),
     _k("Output.relaxationInterval", NONE, None,
        "the relaxation output is not implemented", meaning="not implemented"),
     _k("Output.deformationGradient", ALL, _falsy, "the deformation gradient is not integrated",
        meaning="must be false: not implemented"),
     # ------------------------------------------------------ blocks, constraints
-    _k("ParticlesFile*", NONE, None,
-       "particles from a ParticlesFile are not read; only the blocks would be laid",
-       meaning="not read"),
-    _k("FluidBlocks[].rotVelocity", ALL,
-       meaning="[0, 0, omega]: solid-body rotation, with the rotating patch's pressure field"),
-    _k("SolidBlocks[].rotVelocity", ALL, meaning="as for FluidBlocks"),
+    _k("ParticlesFile", ALL,
+       meaning="NetCDF file of the preprocessor (position, velocity, density, object_id, and "
+               "area or volume): its particles replace the blocks' lattices, each with the "
+               "spacing of its area or volume and h_i = supportRadiusFactor/2 times it"),
+    _k("FluidBlocks[].rotVelocity", ALL, _z_rotation,
+       "rotVelocity is [0, 0, omega]: only a rotation about z is implemented; orient the body so that its spin axis is z",
+       meaning="[0, 0, omega]: solid-body rotation v = omega x (x - centroid), with the rotating patch's pressure field"),
+    _k("SolidBlocks[].rotVelocity", ALL, _z_rotation,
+       "rotVelocity is [0, 0, omega]: only a rotation about z is implemented; orient the body so that its spin axis is z",
+       meaning="[0, 0, omega]: solid-body rotation v = omega x (x - c) about the mass centre c of the block's particles, without pressure modification"),
     _k("FluidBlocks[].divVelocity", ALL,
-       meaning="number or vector: v += divVelocity (x - centre), a uniform dilatation rate"),
+       meaning="number or vector: v += divVelocity (x - c), a uniform dilatation rate, added to rotVelocity; c the mass centre of a solid block's particles"),
     _k("SolidBlocks[].divVelocity", ALL, meaning="as for FluidBlocks"),
 ] + [_k(f"{b}[].{k}", ALL, meaning=m, default=d)
      for b in ("FluidBlocks", "SolidBlocks")
@@ -379,6 +553,7 @@ KEYS = [
                      ("density", "the material's density0", "initial density; m = rho V0"),
                      ("color", "[200, 120, 60]", "RGB 0-255"),
                      ("material", "the first material", "name of the block's material"),
+                     ("materialFrame", "the material's frame", "initial 3x3 orientation matrix R"),
                      ("shape.*", "none", "carve the lattice: dogbone, dogbone3d, dogboneaxi, "
                                          "circle, sphere, cylinder"))] + [
     _k("Constraints[].name", ALL, default="constraint_<k>", meaning="name in the output files"),
@@ -401,63 +576,163 @@ KEYS = [
     # ---------------------------------------------------------- ShellBodies
     _k("ShellBodies[].*", ALL, meaning="thin-walled elastoplastic shell bodies with two-way "
                                        "FSI coupling (CODE_DESCRIPTION §4.6.1)"),
+    # ----------------------------------------------------------- BlastSolver
+    _k("BlastSolver.enabled", ALL, default=False, meaning="coupled 3D Eulerian compressible blast CFD solver"),
+    _k("BlastSolver.grid.origin", ALL, default="[0.0, 0.0, 0.0]", meaning="Cartesian grid origin [x0, y0, z0]"),
+    _k("BlastSolver.grid.spacing", ALL, meaning="Cartesian cell spacing [dx, dy, dz]"),
+    _k("BlastSolver.grid.cells", ALL, meaning="Cartesian cell counts [nx, ny, nz]"),
+    _k("BlastSolver.grid.cfl", ALL, default=0.35, meaning="CFD acoustic CFL safety coefficient"),
+    _k("BlastSolver.air.gamma", ALL, default=1.4, meaning="ambient air ideal gas ratio of specific heats"),
+    _k("BlastSolver.air.density", ALL, default=1.225e-9, meaning="ambient air density"),
+    _k("BlastSolver.air.pressure", ALL, default=1.01325e-4, meaning="ambient air static pressure"),
+    _k("BlastSolver.charge.type", ALL, default="cylinder", meaning="explosive charge geometry: cylinder or sphere"),
+    _k("BlastSolver.charge.preset", ALL, default="HE8701_MM_GPA_MS", meaning="calibrated JWL explosive preset name"),
+    _k("BlastSolver.charge.xRange", ALL, default="[0.0, 60.0]", meaning="cylindrical charge axial extent [xmin, xmax]"),
+    _k("BlastSolver.charge.center", ALL, default="[0.0, 0.0, 0.0]", meaning="spherical charge center"),
+    _k("BlastSolver.charge.radius", ALL, default=36.0, meaning="explosive charge radius"),
+    _k("BlastSolver.charge.detonationPosition", ALL, default="[0.0, 0.0, 0.0]", meaning="ignition / detonator coordinates"),
+    _k("BlastSolver.charge.detonationTime", ALL, default=0.0, meaning="ignition time"),
+    _k("BlastSolver.output.vtk", ALL, default=False, meaning="write structured VTK ImageData (.vti) snapshots"),
+    _k("BlastSolver.output.interval", ALL, default=10, meaning="VTK output frequency in steps"),
+    _k("BlastSolver.output.outputDir", ALL, default="cfd_blast", meaning="directory for blast VTK files, relative to the run directory"),
+    _k("BlastSolver.coupling.referenceDensity", ALL,
+       default="the smallest density0 of Materials[]",
+       meaning="density used for the nominal cell mass of the coupler "
+               "(nominal_cell_mass = referenceDensity x cell volume), below which a cut "
+               "cell passes its face forces to its solid neighbours"),
+    _k("BlastSolver.coupling.materials", ALL,
+       default="all Materials[] names",
+       meaning="material names whose particles are drawn onto the blast grid and receive "
+               "the gas forces"),
+    _k("BlastSolver.boundaryConditions.x_min", ALL, default="transmissive", meaning="boundary condition at x_min"),
+    _k("BlastSolver.boundaryConditions.x_max", ALL, default="transmissive", meaning="boundary condition at x_max"),
+    _k("BlastSolver.boundaryConditions.y_min", ALL, default="transmissive", meaning="boundary condition at y_min"),
+    _k("BlastSolver.boundaryConditions.y_max", ALL, default="transmissive", meaning="boundary condition at y_max"),
+    _k("BlastSolver.boundaryConditions.z_min", ALL, default="transmissive", meaning="boundary condition at z_min"),
+    _k("BlastSolver.boundaryConditions.z_max", ALL, default="transmissive", meaning="boundary condition at z_max"),
+    _k("BlastSolver.faceConsistency.enabled", ALL, default=False,
+       meaning="scale the momentum part of gas-face MUSCL-HLLC fluxes next to solids so it never brings "
+               "in more kinetic energy than the face energy flux admits (TODO item 77, remedy 1)"),
+    _k("BlastSolver.faceConsistency.headroomGate", ALL, default="100 * (charge E0 + p_air / (gamma_air - 1))",
+       meaning="internal-energy headroom density rho * (e_int - e_floor) below which a near-solid cell "
+               "joins the kinetic-energy consistency limiting; gate misses must stay at zero"),
     # ------------------------------------------------------------- Materials
     _k("Materials[].name", ALL, default="mat_<k>", meaning="what a block's material key refers to"),
     _k("Materials[].density0", ALL, default="required", meaning="reference density rho0"),
     _k("Materials[].specificHeat", ALL, default="0 (Cp of the plasticity card if given)",
-       meaning="c_v of T = T0 + (e_int - e_cold - e0)/c_v; 0: the temperature stays T0"),
+       meaning="c_v of T = T0 + (e_int - e_cold - e0)/c_v (JWL: of the products, "
+               "CODE_DESCRIPTION §6.6); 0: the temperature stays T0"),
+    _k("Materials[].riemannLimiter", SOLID, default="false",
+       meaning="with Solver.riemannSolver, the Zhang-Hu-Adams limiter of the Riemann "
+               "dissipation in pairs of two particles of this material: true (eta = 3) or eta "
+               "(CODE_DESCRIPTION 6.8)"),
+    _k("Materials[].meltCutoff", SOLID, default="false",
+       meaning="true: a particle at or above the Johnson-Cook Tm of this material carries no "
+               "tension (p = max(p, 0)) and no deviatoric stress, and its temperature in "
+               "expansion is taken without the cold energy; needs Tm and specificHeat; reversible "
+               "when the particle cools below Tm; no latent heat"),
     _k("Materials[].delta", SOLID, None,
        "a per-material delta is read only by the specialised solid step",
        default="Diffusion.delta", meaning="per-material delta of the delta-SPH diffusion"),
-    _k("Materials[].eos.type", SOLID, _one_of("linear", "tait", "mie_gruneisen", "hjc", "jwl"),
-       "the EOS is 'linear', 'tait', 'mie_gruneisen', 'hjc' or 'jwl' (the aliases 'mg' and "
-       "'polynomial_mie_gruneisen' are not recognised)", default='"linear"',
-       meaning='"linear", "tait", "mie_gruneisen", "hjc" or "jwl"'),
+    _k("Materials[].hourglassAlpha", SOLID, None,
+       "a per-material hourglass amplitude is read only by the specialised solid step",
+       default="Hourglass.alpha", meaning="per-material amplitude of the rate damper, which "
+       "acts between particles of this material only; 0 switches it off in the material"),
+    _k("Materials[].eos.type", SOLID,
+       _one_of("linear", "tait", "mie_gruneisen", "hjc", "jwl", "low_density_foam", "foam_plasticity"),
+       "the EOS is 'linear', 'tait', 'mie_gruneisen', 'hjc', 'jwl', 'low_density_foam' or "
+       "'foam_plasticity' (the aliases 'mg' and 'polynomial_mie_gruneisen' are not recognised)",
+       default='"linear"',
+       meaning='"linear", "tait", "mie_gruneisen", "hjc", "jwl", "low_density_foam" or "foam_plasticity"'),
 ] + [_k(f"Materials[].eos.{k}", ALL, meaning=m)
      for k, m in (("c0", "sound speed (Tait, Mie-Grueneisen; linear without a strength card)"),
                   ("exponent", "Tait exponent gamma (default 7)"),
                   ("s", "Mie-Grueneisen Hugoniot slope s"),
                   ("gamma0", "Mie-Grueneisen Gamma0"),
                   ("P0", "Mie-Grueneisen reference pressure (default 0)"),
-                  ("p0", "alias of P0"),
                   ("e0", "reference specific internal energy (Mie-Grueneisen, JWL; default 0)"),
                   ("linearExpansion", "Mie-Grueneisen: drop C2, C3 in expansion (default true)"),
                   ("crushPressure", "HJC P_crush"), ("crushStrain", "HJC mu_crush"),
                   ("lockPressure", "HJC P_lock"), ("lockStrain", "HJC mu at P_lock"),
                   ("K1", "HJC K1"), ("K2", "HJC K2"), ("K3", "HJC K3"),
                   ("tensileStrength", "HJC tensile strength T"),
-                  ("A", "JWL A"), ("B", "JWL B"), ("R1", "JWL R1"), ("R2", "JWL R2"),
+                  ("A", "JWL A; low density foam A, the crush stress the deviatoric strain adds"),
+                  ("B", "JWL B; low density foam B, the crush stress of the skeleton"),
+                  ("C", "low density foam C, the slope of the crush stress in eps_v = J - 1"),
+                  ("nair", "low density foam air fraction n_air (default 1; 0 switches the cell "
+                           "air off)"),
+                  ("p0", "alias of P0; low density foam air pressure at the reference density "
+                         "(default 0)"),
+                  ("phi", "low density foam relative volume the cells collapse to"),
+                  ("jMin", "low density foam floor of J, phi + jMin (1 - phi) (default 1e-3)"),
+                  ("epsA", "low density foam deviatoric strain the hardening switch rises over "
+                           "(default 0, a hard switch)"),
+                  ("A0", "foam plasticity initial deviatoric yield strength A0"),
+                  ("A1", "foam plasticity deviatoric hardening modulus A1"),
+                  ("A2", "foam plasticity deviatoric hardening exponent A2"),
+                  ("B0", "foam plasticity initial hydrostatic yield strength B0"),
+                  ("B1", "foam plasticity hydrostatic hardening modulus B1"),
+                  ("B2", "foam plasticity hydrostatic hardening exponent B2"),
+                  ("beta", "foam plasticity non-associated flow parameter beta in [0, 1] (default 0)"),
+                  ("R1", "JWL R1"), ("R2", "JWL R2"),
                   ("omega", "JWL omega"), ("detonationVelocity", "JWL detonation velocity D"),
-                  ("cjDensity", "JWL Chapman-Jouguet density"))] + [
+                  ("cjDensity", "JWL Chapman-Jouguet density"),
+                  ("cjTemperature", "JWL products' temperature at the Chapman-Jouguet state; "
+                                    "required with a specificHeat (the products' c_v)"))] + [
     _k("Materials[].eos.bulkModulus", ALL,
        meaning="K of a linear EOS without a strength card (refused beside one)"),
-    _k("Materials[].eos.spallPressure", ALL, _zero, "the EOS spall pressure is not read",
-       meaning="must be 0: not read"),
+    _k("Materials[].eos.spallPressure", ALL,
+       meaning="threshold damage (DAMAGE_THRESHOLD): D = 1 when -p exceeds it"),
+    _k("Materials[].eos.pMin", ALL,
+       meaning="minimum pressure floor in EOS (clamping tension)"),
+    _k("Materials[].eos.minPressure", ALL,
+       meaning="alias of Materials[].eos.pMin"),
     _k("Materials[].eos.vMin", SOLID, default="0.1",
        meaning="JWL: floor of V = rho0/rho in the pressure and the sound speed"),
     _k("Materials[].strength", ALL, lambda v: v is None, "",
        meaning="its presence makes the material a solid"),
-    _k("Materials[].strength.type", ALL, _one_of("hypoElastic"),
-       "the strength model is 'hypoElastic'", default='"hypoElastic"', meaning="only hypoElastic"),
+    _k("Materials[].strength.type", ALL, _one_of("hypoElastic", "orthotropic"),
+       "the strength model is 'hypoElastic' or 'orthotropic'", default='"hypoElastic"', meaning='"hypoElastic" or "orthotropic"'),
     _k("Materials[].strength.youngsModulus", ALL, meaning="E"),
     _k("Materials[].strength.poissonRatio", ALL, meaning="nu"),
     _k("Materials[].strength.shearModulus", ALL, meaning="G (HJC)"),
+    _k("Materials[].strength.E1", ALL, meaning="E1 (orthotropic)"),
+    _k("Materials[].strength.E2", ALL, meaning="E2 (orthotropic)"),
+    _k("Materials[].strength.E3", ALL, meaning="E3 (orthotropic)"),
+    _k("Materials[].strength.nu12", ALL, meaning="nu12 (orthotropic)"),
+    _k("Materials[].strength.nu23", ALL, meaning="nu23 (orthotropic)"),
+    _k("Materials[].strength.nu31", ALL, meaning="nu31 (orthotropic)"),
+    _k("Materials[].strength.G12", ALL, meaning="G12 (orthotropic)"),
+    _k("Materials[].strength.G23", ALL, meaning="G23 (orthotropic)"),
+    _k("Materials[].strength.G31", ALL, meaning="G31 (orthotropic)"),
+    _k("Materials[].strength.materialFrame", ALL, meaning="3x3 initial orientation matrix (orthotropic)"),
     _k("Materials[].strength.plasticity", ALL, lambda v: v is None, "",
        meaning="null: no plasticity, also for a library material that has a card"),
-    _k("Materials[].strength.plasticity.model", ALL, _one_of("linear", "johnson_cook", "hjc"),
-       "the plasticity is 'linear', 'johnson_cook' or 'hjc' ('hollomon' and 'power_law' "
-       "are not implemented)", default='"linear"', meaning='"linear", "johnson_cook" or "hjc"'),
+    _k("Materials[].strength.plasticity.model", ALL,
+       _one_of("linear", "johnson_cook", "hjc", "zerilli_armstrong", "low_density_foam", "foam_plasticity"),
+       "the plasticity is 'linear', 'johnson_cook', 'hjc', 'zerilli_armstrong', "
+       "'low_density_foam' or 'foam_plasticity' ('hollomon' and 'power_law' are not implemented); "
+       "the foam models pair with their matching eos", default='"linear"',
+       meaning='"linear", "johnson_cook", "hjc", "zerilli_armstrong", "low_density_foam" or "foam_plasticity"'),
 ] + [_k(f"Materials[].strength.plasticity.{k}", ALL, meaning=m)
      for k, m in (("yieldStress", "sigma_y0 (linear); alias of A"),
                   ("hardeningModulus", "H (linear); alias of B"),
+                  ("yieldStrain", "eps_y (linear): sigma_y0 = E * eps_y"),
+                  ("tangentModulusRatio", "r = E_t / E (linear): H = E * r / (1 - r)"),
                   ("A", "Johnson-Cook A; HJC A (normalised)"), ("B", "Johnson-Cook B; HJC B"),
-                  ("n", "Johnson-Cook n"), ("C", "rate coefficient C (Johnson-Cook, HJC)"),
+                  ("n", "Johnson-Cook n; Zerilli-Armstrong n (default 1)"), ("C", "rate coefficient C (Johnson-Cook, HJC)"),
                   ("eps0_dot", "reference strain rate (default 0.001)"),
-                  ("T0", "Johnson-Cook T0 (default 293)"), ("Tm", "Johnson-Cook T_m"),
+                  ("T0", "Johnson-Cook and Zerilli-Armstrong T0 (default 293)"), ("Tm", "Johnson-Cook T_m"),
                   ("m", "Johnson-Cook thermal exponent m"),
                   ("Cp", "fallback for Materials[].specificHeat"),
-                  ("chi", "Taylor-Quinney factor; read but inert"),
-                  ("fc", "HJC f_c"), ("N", "HJC N"), ("Smax", "HJC S_max (default 7)"))] + [_k(f"Materials[].strength.plasticity.scatter.{k}", SOLID, None,
+                  ("chi", "Taylor-Quinney factor; deprecated / inert (full conversion assumed)"),
+                  ("fc", "HJC f_c"), ("N", "HJC N"), ("Smax", "HJC S_max (default 7)"),
+                  ("C0", "Zerilli-Armstrong C0, the athermal stress (default 0)"),
+                  ("C1", "Zerilli-Armstrong C1, the thermal stress of the bcc form (default 0)"),
+                  ("C2", "Zerilli-Armstrong C2, the thermal hardening of the fcc form (default 0)"),
+                  ("C3", "Zerilli-Armstrong C3, in 1/K (default 0)"),
+                  ("C4", "Zerilli-Armstrong C4, in 1/K (default 0)"),
+                  ("C5", "Zerilli-Armstrong C5, the athermal hardening of the bcc form (default 0)"))] + [_k(f"Materials[].strength.plasticity.scatter.{k}", SOLID, None,
         "the flow-stress scatter is read only by the specialised solid step", default=d, meaning=m)
      for k, d, m in (
          ("cv", "none", "a per-particle multiplier of the linear or Johnson-Cook flow stress, "
@@ -467,15 +742,14 @@ KEYS = [
           "l of the Gaussian random field's correlation exp(-r^2 / 2 l^2), in deck lengths"),
          ("seed", "0", "seed of the field"))] + [
     _k("Materials[].damage.model", ALL,
-       _one_of("none", "johnson_cook", "hjc", "cocks_ashby", "gradykipp", "grady_kipp"),
-       "the damage model is 'none', 'johnson_cook', 'hjc' or 'cocks_ashby' (the aliases "
-       "'jc' and 'qamar' and the 'threshold' and 'spall' models are not recognised)",
-       default='"none"', meaning='"none", "johnson_cook", "hjc", "cocks_ashby"'),
+       _one_of("none", "johnson_cook", "hjc", "cocks_ashby", "gradykipp", "grady_kipp", "threshold", "spall", "orthotropic"),
+       "the damage model is 'none', 'johnson_cook', 'hjc', 'cocks_ashby', 'threshold', 'spall' or 'orthotropic'",
+       default='"none"', meaning='"none", "johnson_cook", "hjc", "cocks_ashby", "threshold" or "orthotropic"'),
 ] + [_k(f"Materials[].damage.{k}", ALL, meaning=m)
      for k, m in (("D1", "D1 (Johnson-Cook, HJC)"), ("D2", "D2"), ("D3", "Johnson-Cook D3"),
                   ("D4", "Johnson-Cook D4"), ("D5", "Johnson-Cook D5"),
                   ("EFMIN", "floor on the strain to failure"),
-                  ("failureDisplacement", "Johnson-Cook u_f of the regularised softening"),
+                  ("failureDisplacement", "Johnson-Cook or orthotropic u_f of regularised softening"),
                   ("c1", "Cocks-Ashby c1"), ("c2", "Cocks-Ashby c2"), ("c4", "Cocks-Ashby c4"),
                   ("c5", "Cocks-Ashby c5"), ("a1", "Cocks-Ashby a1 of D = tanh(a1 f)"),
                   ("fn0", "Chu-Needleman f_n0"), ("sigma_hM", "Chu-Needleman mean"),
@@ -484,7 +758,29 @@ KEYS = [
                         "Johnson-Cook rate term, m = 1/C + ln(max(1, rate / eps0_dot))"),
                   ("f_max", "largest porosity"),
                   ("rateMode", "Cocks-Ashby driving rate"),
-                  ("spallPressure", "Cocks-Ashby: D = 1 when -p exceeds it"))] + [
+                  ("spallPressure", "Cocks-Ashby and Johnson-Cook: D = 1 when -p exceeds it"),
+                  ("XT", "longitudinal tensile strength (orthotropic)"),
+                  ("XC", "longitudinal compressive strength (orthotropic)"),
+                  ("YT", "transverse in-plane tensile strength (orthotropic)"),
+                  ("YC", "transverse in-plane compressive strength (orthotropic)"),
+                  ("ZT", "through-thickness tensile / delamination strength (orthotropic)"),
+                  ("S12", "in-plane shear strength (orthotropic)"),
+                  ("S23", "transverse shear strength 23 (orthotropic)"),
+                  ("S31", "transverse shear strength 31 (orthotropic)"),
+                  ("Gf_XT", "longitudinal tensile fracture energy (orthotropic)"),
+                  ("Gf_XC", "longitudinal compressive fracture energy (orthotropic)"),
+                  ("Gf_YT", "transverse in-plane tensile fracture energy (orthotropic)"),
+                  ("Gf_YC", "transverse in-plane compressive fracture energy (orthotropic)"),
+                  ("Gf_ZT", "through-thickness tensile / delamination fracture energy (orthotropic)"),
+                  ("Gf_S12", "in-plane shear fracture energy (orthotropic)"),
+                  ("Gf_S23", "transverse shear fracture energy 23 (orthotropic)"),
+                  ("Gf_S31", "transverse shear fracture energy 31 (orthotropic)"),
+                  ("Gf", "generic fracture energy (orthotropic fallback)"),
+                  ("Gf_T", "tensile fracture energy (orthotropic fallback)"),
+                  ("Gf_C", "compressive fracture energy (orthotropic fallback)"),
+                  ("Gf_delam", "delamination fracture energy (orthotropic fallback)"),
+                  ("Gf_shear", "shear fracture energy (orthotropic fallback)"),
+                  ("criterion", "initiation criterion: 'hashin' or 'max_stress' (orthotropic)"))] + [
     _k("Materials[].damage.tension.model", SOLID, _one_of("gradyKipp"),
        "the tension card is 'gradyKipp', read only by the specialised solid step",
        meaning="gradyKipp, on an HJC material"),
@@ -495,11 +791,32 @@ KEYS = [
                   ("referenceVolume", "volume of the reference specimen (required)"),
                   ("crackSpeedFactor", "crack speed / longitudinal speed (default 0.4)"),
                   ("flawCap", "D_t <= n_active / n (default true)"),
-                  ("seed", "seed of the flaw draw (default 0)"))]
+                  ("seed", "seed of the flaw draw (default 0)"),
+                  ("crackGrowthLength", "a fixed crack-growth length R_s in deck units, not scaled "
+                                        "with h (default: R_s = dx0/2; CODE_DESCRIPTION 6.7)"),
+                  ("flawCellSize", "edge of a fixed grid of cubic cells that carry the flaws, "
+                                   "anchored at the deck origin, 3D only (default: the Benz-Asphaug "
+                                   "draw over the particles; CODE_DESCRIPTION 6.7)"),
+                  ("flawsPerCell", "mean number of flaws per cell, the truncation of the grid "
+                                   "flaws (needs flawCellSize; default ln N_c + 0.5772 for N_c = "
+                                   "V_tot / flawCellSize^3)"))] + [
+    _k("Materials[].damage.scatter.distribution", SOLID, _one_of("gumbel", "weibull", "lognormal"),
+       "the failure-strain scatter's distribution is 'gumbel', 'weibull' or 'lognormal'",
+       default='"gumbel"', meaning="marginal of the Johnson-Cook failure-strain multiplier; the "
+       "Gumbel minimum has Mott's exponential hazard (CODE_DESCRIPTION 6.7)"),
+] + [_k(f"Materials[].damage.scatter.{k}", SOLID, None,
+        "the failure-strain scatter is read only by the specialised solid step", default=d, meaning=m)
+     for k, d, m in (
+         ("cv", "none", "a per-particle multiplier g of the Johnson-Cook failure strain, drawn at "
+                        "load: mean one, cv its coefficient of variation; eps_f = max(g eps_f, "
+                        "EFMIN) (CODE_DESCRIPTION 6.7)"),
+         ("correlationLength", "required with cv",
+          "l of the Gaussian random field's correlation exp(-r^2 / 2 l^2), in deck lengths"),
+         ("seed", "0", "seed of the field, independent of the flow-stress scatter's"))]
 
 #: Keys that have no effect on a deltaPlusSPH deck, and so pass there whatever their value.
 SOLID_ONLY = ("Time.pairSoundSpeed", "Solver.dampingCoefficient", "Solver.objectiveRate",
-              "Solver.kernelCorrection", "Solver.lEigTol", "Solver.bulkViscosity.*",
+              "Solver.kernelCorrection", "Solver.lEigTol", "Solver.riemannSolver", "Solver.riemannSoundSpeed", "Solver.bulkViscosity.*",
               "Solver.artificialViscosity.*", "Burn.*", "Load.rampTime", "Diffusion.pairs",
               "Hourglass.*", "VelocityLimit.*", "Erosion.*", "Output.deformationGradient",
               "Output.constraints", "Output.constraintsInterval", "Materials[].damage.*")

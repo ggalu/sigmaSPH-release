@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Shortcut for the Warp runner.
 #
-#   run hvi_3d_quarter_al2017.json [options]
+#   run 06-03_hvi_3d_quarter_al2017.json [options]
 #
 # is the same as
 #
-#   python3 src/run_warp.py --scene_file data/scenes/hvi_3d_quarter_al2017.json [options]
+#   python3 src/run_warp.py --scene_file data/scenes/06-03_hvi_3d_quarter_al2017.json [options]
 #
 # The deck is looked up as given first (a path to any deck works), then in data/scenes/;
-# the .json may be left out.  Further options go to run_warp.py unchanged (--no-gui,
-# --field velocity, --max-steps 500, ...).  Output files are written to the current
-# directory, as with run_warp.py.  Uses the python3 of the active environment.
+# the .json may be left out.  Decks there carry a GG-DD_ group-deck number: the number
+# may be left out (run hvi_3d_quarter_al2017), or used alone (run 06-03).  A match that
+# is not unique lists the candidates instead of picking one.  Further options go to
+# run_warp.py unchanged (--no-gui, --field velocity, --max-steps 500, ...).  Output files
+# are written to the current directory, as with run_warp.py.  Uses the python3 of the
+# active environment.
 #
 # Called without arguments, with -h/--help, with a deck that is not found or with an option
 # run_warp.py does not know, it prints every option run_warp.py supports (taken from its own
@@ -58,6 +61,27 @@ for cand in "$deck" "$root/data/scenes/$deck" "$root/data/scenes/$deck.json"; do
         exec python3 "$runner" --scene_file "$cand" "$@"
     fi
 done
+
+# Without an exact hit, tolerate the GG-DD_ numbering of data/scenes/: <deck> may
+# be the bare deck name (matched through the number), the number alone (matched
+# through the name), or both.
+shopt -s nullglob
+hits=()
+for pat in "${deck}_*.json" "*_${deck}.json"; do
+    for f in "$root/data/scenes/"$pat; do
+        hits+=("$f")
+    done
+done
+if [[ ${#hits[@]} -gt 0 ]]; then
+    mapfile -t hits < <(printf '%s\n' "${hits[@]}" | sort -u)
+fi
+if [[ ${#hits[@]} -eq 1 ]]; then
+    exec python3 "$runner" --scene_file "${hits[0]}" "$@"
+elif [[ ${#hits[@]} -gt 1 ]]; then
+    echo "run: '$deck' matches several decks in $root/data/scenes:" >&2
+    printf '  %s\n' "${hits[@]}" | sed "s|$root/data/scenes/||" >&2
+    exit 1
+fi
 echo "run: no deck '$deck' here or in $root/data/scenes" >&2
 echo >&2
 usage

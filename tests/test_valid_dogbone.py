@@ -5,7 +5,7 @@ Validation Test 1: Axisymmetric Dogbone Tensile Benchmark.
 Physical benchmark:
 A 40 mm stainless steel round tensile specimen (Ø10 mm heads, Ø6 mm gauge, 20.36 mm
 fillet radius) pulled by smoothstep displacement boundary conditions on both heads
-(data/scenes/tensile_axi_dogbone.json).
+(data/scenes/02-00_tensile_axi_dogbone.json).
 
 Reference solution:
 1. Finite Element Reference (tools/dogbone_static_fe.py):
@@ -25,6 +25,8 @@ and with the continuum FE reference (400 kN/mm) to within 8%.
 import os
 import sys
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testkit_files import scene  # noqa: E402  (the decks the tests read)
 import numpy as np
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,7 +40,7 @@ from warp_sph import WarpSPHSolver
 class TestDogboneValidation(unittest.TestCase):
     def test_dogbone_elastic_stiffness_vs_fem(self):
         """Validate axisymmetric dogbone tensile stiffness against FE reference."""
-        deck_path = os.path.join(_REPO_ROOT, "data", "scenes", "tensile_axi_dogbone.json")
+        deck_path = scene("02-00_tensile_axi_dogbone.json")
         self.assertTrue(os.path.exists(deck_path), f"Deck not found at {deck_path}")
 
         solver = WarpSPHSolver(deck_path, device="cuda:0")

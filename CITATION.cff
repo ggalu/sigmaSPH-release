@@ -2,8 +2,7 @@
 # repository" button, and Zenodo reads it for the record of each release.  release.py
 # rewrites the version and date-released lines with the release being made; the values here
 # are placeholders.  The DOI is Zenodo's concept DOI, which resolves to the latest version.
-# This file describes the NVIDIA Warp implementation (branch warp of sigmaSPH-dev), which
-# continues the Taichi implementation of the releases v0.1.x under the same concept DOI.
+# This file describes the NVIDIA Warp implementation (branch warp of sigmaSPH-dev).
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 type: software
@@ -11,13 +10,13 @@ title: "sigmaSPH: a GPU-native updated-Lagrangian SPH solver for solids at large
 abstract: >-
   sigmaSPH is a Smoothed Particle Hydrodynamics code for solids at large deformation,
   written in Python with GPU kernels in NVIDIA Warp, and run on one CUDA GPU. It solves
-  hypoelastic-plastic solids, and weakly compressible fluids with delta-plus-SPH, in 3D,
-  2D plane strain and 2D axisymmetry, with linear, Tait, Mie-Grueneisen, JWL and
-  Holmquist-Johnson-Cook equations of state, linear and Johnson-Cook plasticity, and
-  Johnson-Cook, Cocks-Ashby, Holmquist-Johnson-Cook and Grady-Kipp damage. It combines
-  particle shifting with ALE transport of the material state, a rate form of hourglass
-  control and delta-SPH density diffusion, and accounts for every source and sink of energy
-  for which it has a counter.
+  hypoelastic-plastic solids in 3D, 2D plane strain and 2D axisymmetry, with linear,
+  Mie-Grueneisen and Holmquist-Johnson-Cook equations of state, linear and Johnson-Cook
+  plasticity, and Johnson-Cook, Cocks-Ashby, Holmquist-Johnson-Cook and Grady-Kipp damage,
+  and a smoothing length per particle. It combines particle shifting with ALE transport of
+  the material state, an hourglass damper derived from a Rayleigh dissipation function and
+  delta-SPH density diffusion, and
+  accounts for every source and sink of energy for which it has a counter.
 authors:
   - family-names: "Ganzenmüller"
     given-names: "Georg C."
@@ -38,5 +37,5 @@ keywords:
   - solid mechanics
   - hypervelocity impact
   - fracture
-version: "v1.0.0"
-date-released: "2026-10-19"
+version: "v1.1.0"
+date-released: "2026-12-04"

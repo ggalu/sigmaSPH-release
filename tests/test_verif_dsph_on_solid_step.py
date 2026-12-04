@@ -16,7 +16,7 @@ runs on the solid step (CODE_DESCRIPTION §4.1).  Two statements are checked her
    quarantined such particles; stopping was decided on 2026-10-12.
 
 The one-step and whole-run comparisons of the solid step with the former fluid step are in
-reports/one_step_stage2_fluid_2026-10-12.md; this module does not repeat them.
+reports/one_step_architecture_2026-10.md (Part II); this module does not repeat them.
 """
 import os
 import sys
@@ -74,6 +74,16 @@ class TestDsphConventions(unittest.TestCase):
         with self.assertRaises(NonFiniteStateError) as cm:
             s.step()
         self.assertIn(f"particle {int(oid[k])} ", str(cm.exception))
+
+    def test_viscous_timestep_limit(self):
+        # With very high viscosity nu = 100.0, the viscous limit dt <= h^2 / (8 nu)
+        # must clamp dt far below the acoustic timestep.
+        sd = _water(viscosity=100.0)
+        s = WarpSPHSolver(sd)
+        dt_visc_expected = (s.h * s.h) / (8.0 * 100.0)
+        self.assertAlmostEqual(s.dt, dt_visc_expected, places=5)
+        s.step()
+        self.assertAlmostEqual(s.dt, dt_visc_expected, places=5)
 
 
 if __name__ == "__main__":

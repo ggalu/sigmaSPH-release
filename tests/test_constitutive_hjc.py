@@ -32,16 +32,21 @@ from warp_sph.solid_step import (
     hjc_pressure,
     hjc_yield_stress,
 )
+from warp_sph.constitutive import registry
+
+_OFF, _ = registry.table_offsets()
+OFF_EOS = wp.constant(_OFF["eos"])
+OFF_ST = wp.constant(_OFF["strength"])
 
 
 @wp.kernel
 def eval_hjc_eos_kernel(
     mu: float,
     mu_max: float,
-    matc: wp.array2d(dtype=float),
+    cm: wp.array2d(dtype=float),
     out: wp.array(dtype=float),
 ):
-    out[0] = hjc_pressure(mu, mu_max, matc, 0)
+    out[0] = hjc_pressure(mu, mu_max, cm, 0, OFF_EOS)
 
 
 @wp.kernel
@@ -49,10 +54,10 @@ def eval_hjc_strength_kernel(
     p: float,
     D: float,
     eps_rate: float,
-    matc: wp.array2d(dtype=float),
+    cm: wp.array2d(dtype=float),
     out: wp.array(dtype=float),
 ):
-    out[0] = hjc_yield_stress(p, D, eps_rate, matc, 0)
+    out[0] = hjc_yield_stress(p, D, eps_rate, cm, 0, OFF_ST)
 
 
 class TestConstitutiveHJC(unittest.TestCase):
@@ -109,7 +114,9 @@ class TestConstitutiveHJC(unittest.TestCase):
             plasticity_type=PLASTICITY_HJC,
             hjc_params=hjc_config,
         )
-        self.matc = wp.array(row[np.newaxis, :], dtype=float, device="cuda:0")
+        # the material table at the offsets of a deck with every model (OFF_EOS, OFF_ST)
+        _, rows = registry.pack_material_table([row], every_model=True)
+        self.cm = wp.array(np.array(rows, np.float32), dtype=float, device="cuda:0")
 
     def test_hjc_compaction_eos_three_phases(self):
         """Verify pressure evaluation across all three compaction phases."""
@@ -117,7 +124,7 @@ class TestConstitutiveHJC(unittest.TestCase):
 
         # 1. Phase 1: Elastic (mu = 0.0005 < mu_c = 0.001)
         mu_elastic = 0.0005
-        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_elastic, mu_elastic, self.matc, out], device="cuda:0")
+        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_elastic, mu_elastic, self.cm, out], device="cuda:0")
         p_el = out.numpy()[0]
         K_el = self.p_c / self.mu_c
         expected_p_el = K_el * mu_elastic
@@ -126,7 +133,7 @@ class TestConstitutiveHJC(unittest.TestCase):
 
         # 2. Phase 2: Plastic Crush (mu = 0.05 in [mu_c, mu_lock])
         mu_crush = 0.05
-        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_crush, mu_crush, self.matc, out], device="cuda:0")
+        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_crush, mu_crush, self.cm, out], device="cuda:0")
         p_cr = out.numpy()[0]
         K_lock = (self.p_lock - self.p_c) / (self.mu_lock - self.mu_c)
         expected_p_cr = self.p_c + K_lock * (mu_crush - self.mu_c)
@@ -135,7 +142,7 @@ class TestConstitutiveHJC(unittest.TestCase):
 
         # 3. Phase 3: Dense Locking (mu = 0.15 > mu_lock = 0.10)
         mu_dense = 0.15
-        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_dense, mu_dense, self.matc, out], device="cuda:0")
+        wp.launch(eval_hjc_eos_kernel, dim=1, inputs=[mu_dense, mu_dense, self.cm, out], device="cuda:0")
         p_dense = out.numpy()[0]
         # In dense phase, pressure must strictly exceed lockPressure
         self.assertGreater(p_dense, self.p_lock,
@@ -146,7 +153,7 @@ class TestConstitutiveHJC(unittest.TestCase):
         out = wp.zeros(1, dtype=float, device="cuda:0")
 
         # 1. Unconfined compression (p = 0, D = 0, eps_rate = 1.0)
-        wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[0.0, 0.0, 1.0, self.matc, out], device="cuda:0")
+        wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[0.0, 0.0, 1.0, self.cm, out], device="cuda:0")
         sig0 = out.numpy()[0]
         expected_sig0 = self.A * self.fc
         self.assertAlmostEqual(sig0 / expected_sig0, 1.0, places=3,
@@ -155,7 +162,7 @@ class TestConstitutiveHJC(unittest.TestCase):
         # 2. Confinement sweep: p* = p / fc in [0.5, 1.0, 2.0]
         for ps in [0.5, 1.0, 2.0]:
             p_val = ps * self.fc
-            wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[p_val, 0.0, 1.0, self.matc, out], device="cuda:0")
+            wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[p_val, 0.0, 1.0, self.cm, out], device="cuda:0")
             sig_p = out.numpy()[0]
             expected_sig = self.fc * (self.A + self.B * (ps ** self.N))
             self.assertAlmostEqual(sig_p / expected_sig, 1.0, places=3,
@@ -163,7 +170,7 @@ class TestConstitutiveHJC(unittest.TestCase):
 
         # 3. Extreme confinement: capped at Smax * fc
         p_extreme = 100.0 * self.fc
-        wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[p_extreme, 0.0, 1.0, self.matc, out], device="cuda:0")
+        wp.launch(eval_hjc_strength_kernel, dim=1, inputs=[p_extreme, 0.0, 1.0, self.cm, out], device="cuda:0")
         sig_cap = out.numpy()[0]
         expected_cap = self.Smax * self.fc
         self.assertAlmostEqual(sig_cap / expected_cap, 1.0, places=3,

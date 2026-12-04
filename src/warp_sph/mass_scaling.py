@@ -9,7 +9,8 @@ are rescaled with it, so that every stress-like term stays what it was:
   - the specific heat is divided by s, because the plastic work per unit mass drops by s and
     the temperature (and the Johnson-Cook thermal softening) would drop with it;
   - a linear EOS given by c0 gets c0 / sqrt(s), so that K = rho0 c0^2 is kept;
-  - Monaghan's alpha and the hourglass alpha, whose terms are stresses ~ rho c, are divided by
+  - Monaghan's alpha and the hourglass alpha (Hourglass.alpha and a material's
+    hourglassAlpha), whose terms are stresses ~ rho c, are divided by
     sqrt(s); Monaghan's beta, the Morris viscosity, the damping coefficient and the quadratic
     bulk viscosity, whose terms are stresses ~ rho, by s;
   - the mass and density of rigid mesh bodies are multiplied by s, and the contact damping
@@ -83,6 +84,7 @@ def apply_mass_scaling(cfg: Dict[str, Any]) -> Dict[str, Any]:
         scale(m.get("eos"), "c0", 1.0 / rs, f"{name}.eos.c0")
         scale(m, "delta", rs, f"{name}.delta")
         scale(m, "mat_delta", rs, f"{name}.mat_delta")
+        scale(m, "hourglassAlpha", 1.0 / rs, f"{name}.hourglassAlpha")
     out["Materials"] = mats
     for card in ("SolidBlocks", "FluidBlocks"):
         for i, b in enumerate(out.get(card, []) or []):

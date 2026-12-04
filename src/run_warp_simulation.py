@@ -4,7 +4,7 @@
 Headless simulation runner for the unified NVIDIA Warp SPH solver.
 
 Usage:
-    python3 src/run_warp_simulation.py --scene_file data/scenes/dambreak2d_dsph.json --steps 200
+    python3 src/run_warp_simulation.py --scene_file data/scenes/19-00_dambreak2d_dsph.json --steps 200
 """
 import argparse
 import sys
@@ -13,7 +13,9 @@ from pathlib import Path
 
 import warp as wp
 from warp_sph import WarpSPHSolver
-from warp_sph.deck_check import DeckKeyError
+from warp_sph.solid_step import NonFiniteStateError
+from warp_sph.deck_check import DeckKeyError, DeckRefusedError
+from warp_sph.console import EnergyBalance, settings_frame, write_run_summary
 
 
 def parse_args():
@@ -70,11 +72,12 @@ def main():
     init_start = time.perf_counter()
     try:
         solver = WarpSPHSolver(scene=scene_path, device=args.device)
-    except DeckKeyError as e:
+    except (DeckKeyError, DeckRefusedError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(2)
     init_time = time.perf_counter() - init_start
     solver.enable_deck_output(scene_path.stem)
+    print(settings_frame(solver), end="")
 
     dim_str = (
         "3D Cartesian"
@@ -95,17 +98,65 @@ def main():
     print(f"Starting simulation: target {target_steps} steps or {target_duration:.4f} s...")
     print("-" * 78)
 
-    t_wall_start = time.perf_counter()
-    solver.run(
-        steps=target_steps,
-        duration=target_duration,
-        print_interval=args.print_interval,
-    )
-    wp.synchronize()
-    solver.close_output()
-    t_wall_end = time.perf_counter()
+    balance = EnergyBalance(solver)
+    dt_stats = {"dt_min": None, "dt_max": None, "min_ratio": None}
 
-    elapsed = t_wall_end - t_wall_start
+    def _track_dt(s):
+        dt = float(s.dt)
+        if dt > 0.0:
+            dt_stats["dt_min"] = dt if dt_stats["dt_min"] is None else min(dt_stats["dt_min"], dt)
+            dt_stats["dt_max"] = dt if dt_stats["dt_max"] is None else max(dt_stats["dt_max"], dt)
+            if s.dt_cfl > 0.0:
+                r = dt / float(s.dt_cfl)
+                dt_stats["min_ratio"] = r if dt_stats["min_ratio"] is None else min(dt_stats["min_ratio"], r)
+
+    t_start = solver.time  # solver.run counts `duration` from here
+    t_wall_start = time.perf_counter()
+    run_status = "completed"
+    run_error = None
+    try:
+        solver.run(
+            steps=target_steps,
+            duration=target_duration,
+            callback=_track_dt,
+            print_interval=args.print_interval,
+        )
+        wp.synchronize()
+    except NonFiniteStateError as exc:
+        run_status = "non_finite"
+        run_error = str(exc)
+        raise
+    except KeyboardInterrupt:
+        run_status = "interrupted"
+        run_error = "KeyboardInterrupt"
+        raise
+    except Exception as exc:
+        run_status = "error"
+        run_error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        t_wall_end = time.perf_counter()
+        elapsed = t_wall_end - t_wall_start
+        he_warns = getattr(getattr(solver, "_metrics", None), "he_warnings", 0)
+        try:
+            write_run_summary(
+                solver,
+                balance,
+                scene_path.stem,
+                status=run_status,
+                wall_time_s=elapsed,
+                dt_min=dt_stats["dt_min"],
+                dt_max=dt_stats["dt_max"],
+                min_dt_cfl_ratio=dt_stats["min_ratio"],
+                he_decrease_warnings=he_warns,
+                error=run_error,
+                target_time=t_start + target_duration,
+                target_steps=target_steps,
+                step_limit_from_option=args.steps is not None,
+            )
+        except Exception:
+            pass
+        solver.close_output()
     steps_done = solver.step_count
     ms_per_step = (elapsed / max(steps_done, 1)) * 1000.0
     steps_per_sec = max(steps_done, 1) / max(elapsed, 1e-6)

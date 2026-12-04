@@ -22,6 +22,8 @@ Available materials:
     - aluminium_kim2025 (the aluminium of Kim et al. 2025, JC on Mie-Grueneisen)
     - concrete_hjc_150, concrete_hjc_20, concrete_hjc_44, concrete_hjc_200
       (Holmquist-Johnson-Cook concretes of Kim et al. 2025 Tables 5 and 8)
+    - foam_erofex (EROFEX 2601 foam, the LAME 4.26 low density foam verification set)
+    - foam_pmdi20 (PMDI20 rigid polyurethane foam, the LAME 4.27 foam plasticity verification set)
 """
 import copy
 
@@ -245,7 +247,7 @@ MATERIAL_LIBRARY = {
         # Damage model: Cocks-Ashby void growth with Chu-Needleman nucleation, the constants of
         # Qamar et al. Table 2. The source computes m from the strength model (its Eq. 9), so m
         # is "strength"; the fixed m = 4 this card had until 2026-10-17 has no source
-        # (reports/qamar_spall_void_exponent_2026-10-17.md).
+        # (reports/qamar_spall_investigations_2026-10/qamar_spall_investigations_2026-10.md (Part II)).
         # The Johnson-Cook constants are not from the source, which uses a dislocation-density
         # strength model.
         "density0": 1.669e-05,
@@ -563,10 +565,190 @@ MATERIAL_LIBRARY = {
                 "chi": 0.9,
             }
         }
+    },
+    "cfrp_ud": {
+        # Unidirectional Carbon-Fibre-Reinforced Polymer (CFRP)
+        # Calibrated for HVI benchmarks from Wicklein et al. (2008) and Ryan et al. (2009).
+        # Default units: mm / ms / GPa
+        "density0": 1.58e-06,
+        "specificHeat": 1000.0,
+        "eos": {
+            "type": "mie_gruneisen",
+            "c0": 3636.3,
+            "s": 1.4,
+            "gamma0": 0.85,
+        },
+        "strength": {
+            "type": "orthotropic",
+            "E1": 135.0,
+            "E2": 10.0,
+            "E3": 10.0,
+            "G12": 5.5,
+            "G23": 3.5,
+            "G31": 5.5,
+            "nu12": 0.30,
+            "nu23": 0.35,
+            "nu31": 0.0222,
+        },
+        "damage": {
+            "model": "orthotropic",
+            "XT": 1.8,
+            "XC": 1.2,
+            "YT": 0.05,
+            "YC": 0.20,
+            "ZT": 0.05,
+            "S12": 0.07,
+            "S23": 0.07,
+            "S31": 0.07,
+            "Gf_XT": 0.090,
+            "Gf_XC": 0.090,
+            "Gf_YT": 0.001,
+            "Gf_YC": 0.001,
+            "Gf_ZT": 0.001,
+            "Gf_shear": 0.001,
+        }
+    },
+    "csic_woven": {
+        # 2D plain-woven Carbon-Fibre Silicon-Carbide (C/SiC) composite
+        # Calibrated from Yang & Xu (2015) and Li et al. (2016).
+        # Default units: mm / ms / GPa
+        "density0": 2.10e-06,
+        "specificHeat": 800.0,
+        "eos": {
+            "type": "mie_gruneisen",
+            "c0": 4122.2,
+            "s": 1.3,
+            "gamma0": 0.65,
+        },
+        "strength": {
+            "type": "orthotropic",
+            "E1": 110.0,
+            "E2": 110.0,
+            "E3": 35.0,
+            "G12": 32.0,
+            "G23": 18.0,
+            "G31": 18.0,
+            "nu12": 0.12,
+            "nu23": 0.18,
+            "nu31": 0.0573,
+        },
+        "damage": {
+            "model": "orthotropic",
+            "XT": 0.22,
+            "XC": 0.55,
+            "YT": 0.22,
+            "YC": 0.55,
+            "ZT": 0.045,
+            "S12": 0.085,
+            "S23": 0.050,
+            "S31": 0.050,
+            "Gf_XT": 0.015,
+            "Gf_XC": 0.015,
+            "Gf_YT": 0.015,
+            "Gf_YC": 0.015,
+            "Gf_ZT": 0.0015,
+            "Gf_shear": 0.002,
+        }
+    },
+    "aramid_kevlar": {
+        # Balanced cross-ply / woven Kevlar-29/epoxy laminate
+        # Calibrated from ANSYS Autodyn Composite Modeling Guide (Section 7.2.1)
+        # and Clegg et al. (2003) ballistic fragment impact benchmarks.
+        # Default units: mm / ms / GPa
+        "density0": 1.44e-06,
+        "specificHeat": 1400.0,
+        "eos": {
+            "type": "mie_gruneisen",
+            "c0": 2459.7,
+            "s": 1.35,
+            "gamma0": 0.70,
+        },
+        "strength": {
+            "type": "orthotropic",
+            "E1": 28.0,
+            "E2": 28.0,
+            "E3": 4.5,
+            "G12": 3.5,
+            "G23": 1.8,
+            "G31": 1.8,
+            "nu12": 0.18,
+            "nu23": 0.20,
+            "nu31": 0.0321,
+        },
+        "damage": {
+            "model": "orthotropic",
+            "XT": 1.40,
+            "XC": 0.28,
+            "YT": 1.40,
+            "YC": 0.28,
+            "ZT": 0.04,
+            "S12": 0.09,
+            "S23": 0.05,
+            "S31": 0.05,
+            "Gf_XT": 0.045,
+            "Gf_XC": 0.010,
+            "Gf_YT": 0.045,
+            "Gf_YC": 0.010,
+            "Gf_ZT": 0.002,
+            "Gf_shear": 0.003,
+        }
+    },
+    "foam_erofex": {
+        # EROFEX 2601 closed-cell polyurethane foam: the verification set of the LAME manual 4.26,
+        # the low density foam model (crushed skeleton plus cell air).  Converted to mm / ms / GPa
+        # from the manual: E = 20.75 MPa, A = 3.392 MPa, B = 4.192 MPa, p0 = 1.013 MPa (air),
+        # rho0 = 110 kg/m^3.  C = -0.517 hardens the crush stress in the volumetric strain, and
+        # phi and jMin keep the air pressure finite as the cells close.  The eos and the
+        # plasticity cards are the two halves of the model and must be declared together.
+        "density0": 1.1e-07,
+        "eos": {
+            "type": "low_density_foam",
+            "A": 3.392e-04,
+            "B": 4.192e-04,
+            "C": -0.517,
+            "nair": 1.0,
+            "p0": 1.013e-04,
+            "phi": 0.09,
+            "jMin": 1e-3,
+            "epsA": 0.0,
+        },
+        "strength": {
+            "type": "hypoElastic",
+            "youngsModulus": 0.02075,
+            "poissonRatio": 0.0,
+            "plasticity": {"model": "low_density_foam"},
+        },
+    },
+    "foam_pmdi20": {
+        # PMDI20 rigid polyurethane foam: the verification set of the LAME manual 4.27 (Table 4.41,
+        # Neilsen et al. 2006). Converted from psi to mm / ms / GPa (1 psi = 6.894757e-6 GPa,
+        # 20 pcf = 320.37 kg/m^3 = 3.2037e-7 kg/mm^3).
+        "density0": 3.2037e-07,
+        "eos": {
+            "type": "foam_plasticity",
+            "phi": 0.238,
+            "A0": 3.5390789e-03,
+            "A1": 3.1915831e-02,
+            "A2": 2.90,
+            "B0": 6.6948093e-03,
+            "B1": 5.0866072e-02,
+            "B2": 4.89,
+            "beta": 0.95,
+            "p0": 0.0,
+        },
+        "strength": {
+            "type": "hypoElastic",
+            "youngsModulus": 0.155821515,
+            "poissonRatio": 0.343,
+            "plasticity": {"model": "foam_plasticity"},
+        },
     }
 }
 
 MATERIAL_ALIASES = {
+    "erofex": "foam_erofex",
+    "erofex_2601": "foam_erofex",
+    "pmdi20": "foam_pmdi20",
     "aluminum": "aluminium",
     "al": "aluminium",
     "al6061": "aluminium",
@@ -609,6 +791,16 @@ MATERIAL_ALIASES = {
     "copper_jacket": "copper_jacket_hornady",
     "bullet_jacket": "copper_jacket_hornady",
     "gilding_metal": "copper_jacket_hornady",
+    "cfrp": "cfrp_ud",
+    "carbon_fibre": "cfrp_ud",
+    "carbon_fiber": "cfrp_ud",
+    "csic": "csic_woven",
+    "c_sic": "csic_woven",
+    "c-sic": "csic_woven",
+    "kevlar": "aramid_kevlar",
+    "aramid": "aramid_kevlar",
+    "kevlar_epoxy": "aramid_kevlar",
+    "aramid_epoxy": "aramid_kevlar",
 }
 
 

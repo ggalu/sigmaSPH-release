@@ -25,6 +25,12 @@ def load_obj_mesh(filepath: Union[str, Path]) -> Tuple[np.ndarray, np.ndarray]:
     """
     path = Path(filepath)
     if not path.exists():
+        cwd = Path.cwd().resolve()
+        for base in list(cwd.parents):
+            if (base / path).exists():
+                path = (base / path).resolve()
+                break
+    if not path.exists():
         raise FileNotFoundError(f"Mesh file not found: {filepath}")
 
     vertices = []
@@ -334,6 +340,7 @@ def evaluate_mesh_particle_contact(
     r_cut: float,
     r0: float,
     k_pen: float,
+    k_per_r: float,
     xi_damp: float,
     mu_eff: float,
     mu_friction: float,
@@ -348,6 +355,7 @@ def evaluate_mesh_particle_contact(
     dt: float,
     ce_spring: wp.array(dtype=wp.float64),
     ce_diss: wp.array(dtype=wp.float64),
+    ext_jh: wp.array2d(dtype=wp.float64),
 ):
     """
     Evaluates penalty contact forces between SPH particles and a wp.Mesh.
@@ -357,6 +365,13 @@ def evaluate_mesh_particle_contact(
     -dt (f - f_spring) . (v - v_s), the work of everything but the spring against the
     face's velocity (damping, tangential viscosity, friction, and the spring itself where
     the damping clips the normal force to zero), to ce_diss (CODE_DESCRIPTION 7).
+    With k_per_r > 0 (the default stiffness in axisymmetry), k_pen is per unit radius and the
+    stiffness of particle i is k_pen max(y_i, k_per_r): the area per radian of a particle is
+    dx0 y_i, as its mass per radian rho0 dx0^2 y_i, so that k/m is that of 3D at every radius.
+    Adds dt f and dt p x f, the impulse and the angular impulse about the origin that the
+    contact gives the particle, to ext_jh (columns 0-2 and 3-5).  p is the position at which
+    the force acts, so that with the stored half-step velocity the balance of Sum m x x v
+    closes exactly (CODE_DESCRIPTION 6.11); static bodies are booked as the others.
     """
     tid = wp.tid()
     p = particle_x[tid]
@@ -366,6 +381,9 @@ def evaluate_mesh_particle_contact(
         return
 
     v = particle_v[tid]
+    k_i = k_pen
+    if k_per_r > 0.0:
+        k_i = k_pen * wp.max(p[1], k_per_r)
 
     query = wp.mesh_query_point_sign_normal(mesh_id, p, r_cut)
     if query.result and query.face >= 0:
@@ -391,8 +409,8 @@ def evaluate_mesh_particle_contact(
             vn = wp.dot(v_rel, n)
 
             # Critical contact damping
-            c_damp = 2.0 * xi_damp * wp.sqrt(m * k_pen)
-            fn_mag = k_pen * delta - c_damp * vn
+            c_damp = 2.0 * xi_damp * wp.sqrt(m * k_i)
+            fn_mag = k_i * delta - c_damp * vn
             if fn_mag < 0.0:
                 fn_mag = 0.0
 
@@ -411,7 +429,7 @@ def evaluate_mesh_particle_contact(
                     ft = ft * (max_ft / ft_len)
 
             f_total = fn + ft
-            f_spring = (k_pen * delta) * n
+            f_spring = (k_i * delta) * n
 
             # In 2D plane strain, suppress z contact force
             if dim_mode == 1:
@@ -419,11 +437,16 @@ def evaluate_mesh_particle_contact(
                 f_spring = wp.vec3(f_spring[0], f_spring[1], 0.0)
 
             slot = tid & (CE_SLOTS - 1)
-            wp.atomic_add(ce_spring, slot, wp.float64(0.5 * k_pen * delta * delta))
+            wp.atomic_add(ce_spring, slot, wp.float64(0.5 * k_i * delta * delta))
             wp.atomic_add(ce_diss, slot, wp.float64(-dt * wp.dot(f_total - f_spring, v_rel)))
 
             # Acceleration update on particle: a <- a + F / m
             particle_a[tid] = particle_a[tid] + f_total / m
+
+            tq = wp.cross(p, f_total)
+            for c in range(3):
+                wp.atomic_add(ext_jh, slot, c, wp.float64(dt) * wp.float64(f_total[c]))
+                wp.atomic_add(ext_jh, slot, 3 + c, wp.float64(dt) * wp.float64(tq[c]))
 
             wp.atomic_add(out_contact_count, 0, 1)
             if mark != 0:
@@ -679,12 +702,19 @@ class MeshBody:
             return np.array(fe, dtype=np.int32).flatten()
 
     def _build_geometry(self, spec: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray]:
-        mesh_file = spec.get("mesh_file", None)
+        mesh_file = spec.get("mesh_file", spec.get("meshFile", None))
         if mesh_file is not None:
-            if not os.path.exists(mesh_file):
+            p = Path(mesh_file)
+            if not p.is_absolute() and not p.exists():
+                cwd = Path.cwd().resolve()
+                for base in list(cwd.parents):
+                    if (base / p).exists():
+                        p = (base / p).resolve()
+                        break
+            if not p.exists():
                 raise FileNotFoundError(f"MeshBodies '{self.name}': mesh_file {mesh_file!r} not found "
                                         f"(relative to the working directory {os.getcwd()!r})")
-            return load_obj_mesh(mesh_file)
+            return load_obj_mesh(p)
 
         geom = spec.get("geometry", {})
         prim = str(geom.get("primitive", "box")).lower()
@@ -988,6 +1018,9 @@ class MeshContactManager:
         # backstops included) and the energy its other terms have dissipated (CODE_DESCRIPTION 7)
         self.ce_spring = wp.zeros(CE_SLOTS, dtype=wp.float64, device=device)
         self.ce_diss = wp.zeros(CE_SLOTS, dtype=wp.float64, device=device)
+        # the impulse and the angular impulse about the origin that the penalty contacts have
+        # given the particles since the start, summed over all bodies (contact_impulse)
+        self.ext_jh = wp.zeros((CE_SLOTS, 6), dtype=wp.float64, device=device)
         if self.has_bodies:
             names = [b.name for b in self.bodies]
             print(f"warp_sph: MeshContactManager initialized with {len(self.bodies)} body/bodies: {', '.join(names)}")
@@ -1010,6 +1043,13 @@ class MeshContactManager:
         """The penalty contact's spring energy at the last evaluation and the energy its
         damping, tangential and friction terms have dissipated so far (CODE_DESCRIPTION 7)."""
         return float(self.ce_spring.numpy().sum()), float(self.ce_diss.numpy().sum())
+
+    def contact_impulse(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The impulse J and the angular impulse H about the origin that the penalty contacts
+        of all bodies, the backstops of boundary-particle bodies included, have given the
+        particles since the start.  The reaction of boundary particles is not in them."""
+        t = self.ext_jh.numpy().sum(axis=0)
+        return t[0:3].copy(), t[3:6].copy()
 
     def evaluate_contact(
         self,
@@ -1034,13 +1074,18 @@ class MeshContactManager:
         r_cut = max(1.5 * h, 2.0 * r0)
 
         # Baseline acoustic impedance contact stiffness
-        # k_pen ~ rho0 * c0^2 * A_i / r0
+        # k_pen ~ rho0 * c0^2 * A_i / r0. In axisymmetry the area per radian is dx0 y_i, as the
+        # mass per radian is rho0 dx0^2 y_i: area_i is then per unit radius, and the kernel
+        # multiplies by max(y_i, dx0/2) (k_per_r). The former A_i = dx0 made the wall 1/y_i
+        # (y_i in metres) times too stiff for the mass, and the Taylor bar failed at first
+        # contact (2026-12-04). A deck's contact_stiffness is used as given, also in axisymmetry.
         if dim_mode == 1:
             area_i = dx0
         elif dim_mode == 2:
-            area_i = dx0  # per radian
+            area_i = dx0  # per radian and unit radius
         else:
             area_i = dx0 * dx0
+        r_axi = 0.5 * dx0 if dim_mode == 2 else 0.0
 
         k_pen_default = (rho0 * c0 * c0 * area_i) / max(1e-6, r0)
 
@@ -1066,19 +1111,21 @@ class MeshContactManager:
                 r0_b = BACKSTOP_R0 * dx0
                 k_b = body.contact_stiffness if body.contact_stiffness > 0.0 \
                     else rho0 * c0 * c0 * area_i / r0_b
+                kr_b = r_axi if body.contact_stiffness <= 0.0 else 0.0
                 wp.launch(
                     kernel=evaluate_mesh_particle_contact, dim=N, device=self.device,
-                    inputs=[body.mesh.id, x, v, m, a, r_cut, r0_b, k_b,
+                    inputs=[body.mesh.id, x, v, m, a, r_cut, r0_b, k_b, kr_b,
                             body.contact_damping_ratio, body.viscosity, body.friction,
                             wp.vec3(*body.X_cm), int(body.is_rigid or body.is_kinematic),
                             dim_mode, body.body_f, body.body_tau, body.contact_count, 0,
-                            self._no_flag, dt, self.ce_spring, self.ce_diss])
+                            self._no_flag, dt, self.ce_spring, self.ce_diss, self.ext_jh])
                 if body.is_rigid:
                     body.integrate(dt, gravity, dim_mode, container_box=self.container_box)
                 elif body.is_kinematic:
                     body.advance_kinematic(dt, dim_mode)
                 continue
             k_pen = body.contact_stiffness if body.contact_stiffness > 0.0 else k_pen_default
+            k_per_r = r_axi if body.contact_stiffness <= 0.0 else 0.0
             xi_damp = body.contact_damping_ratio
             mu_friction = body.friction
             mu_eff = body.viscosity
@@ -1095,6 +1142,7 @@ class MeshContactManager:
                     r_cut,
                     r0,
                     k_pen,
+                    k_per_r,
                     xi_damp,
                     mu_eff,
                     mu_friction,
@@ -1109,6 +1157,7 @@ class MeshContactManager:
                     dt,
                     self.ce_spring,
                     self.ce_diss,
+                    self.ext_jh,
                 ],
                 device=self.device,
             )

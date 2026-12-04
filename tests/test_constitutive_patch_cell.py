@@ -53,7 +53,7 @@ class TestConstitutivePatchCell(unittest.TestCase):
         )
 
         # 2. Initialize Tier 2 Material Point Driver
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=rho0,
             E=E,
             nu=nu,
@@ -62,7 +62,7 @@ class TestConstitutivePatchCell(unittest.TestCase):
             yield_stress=sigma_y0,
             hardening_modulus=H,
         )
-        driver = ConstitutiveDriver(matc, num_points=1, dx0=dx0)
+        driver = ConstitutiveDriver(cm, num_points=1, dx0=dx0)
 
         # Prescribe uniaxial strain rate: L_xx = 100.0 s^-1
         L = np.zeros((3, 3), dtype=np.float32)
@@ -111,7 +111,7 @@ class TestConstitutivePatchCell(unittest.TestCase):
             plasticity_model="linear",
         )
 
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=rho0,
             E=E,
             nu=nu,
@@ -120,7 +120,7 @@ class TestConstitutivePatchCell(unittest.TestCase):
             yield_stress=sigma_y0,
             hardening_modulus=H,
         )
-        driver = ConstitutiveDriver(matc, num_points=1, dx0=dx0)
+        driver = ConstitutiveDriver(cm, num_points=1, dx0=dx0)
 
         # Pure shear: L_xy = 1000.0 s^-1
         shear_rate = 1000.0

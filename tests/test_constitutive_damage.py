@@ -13,6 +13,7 @@ import os
 import sys
 import unittest
 import numpy as np
+import warp as wp
 
 # Ensure src and tests are on sys.path
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,10 +31,62 @@ from warp_sph.materials import (
     DAMAGE_JOHNSON_COOK,
     DAMAGE_COCKS_ASHBY,
 )
-from warp_sph.solid_step import (
+import warp_sph.solid_step as ss
+from warp_sph.constitutive import (
+    udamage_none,
+    udamage_threshold,
+    udamage_johnson_cook,
+    udamage_cocks_ashby,
+    udamage_hjc,
+    udamage_orthotropic,
     gk_active_flaws,
     gk_damage_step,
 )
+from warp_sph.constitutive import registry
+
+
+# the state of a damage function is in the slots of hsv (constitutive/registry.py): damage in
+# slot 0 (HSV_DAMAGE), the model's own entries from slot0 on; here hsv has one particle and
+# OMEGA_SLOT is the Johnson-Cook omega's slot
+OMEGA_SLOT = 5
+
+
+@wp.kernel
+def eval_udamage_jc_kernel(
+    dt: float,
+    p_raw: float,
+    s: wp.mat33,
+    d_eps_prod: float,
+    temp: float,
+    cm: wp.array2d(dtype=float),
+    off: int,
+    hsv: wp.array2d(dtype=float),
+    out_p: wp.array(dtype=float),
+    out_d: wp.array(dtype=float),
+):
+    p_eff, s_new, D, Dt = udamage_johnson_cook(
+        dt, p_raw, s, d_eps_prod, temp, wp.mat33(0.0), 0.001, 0.0, wp.identity(n=3, dtype=float),
+        1.0, 0.0, 0.0, 0.0, cm, 0, off, hsv, OMEGA_SLOT, 0, 1.0, 1.0
+    )
+    out_p[0] = p_eff
+    out_d[0] = D
+
+
+@wp.kernel
+def eval_udamage_threshold_kernel(
+    p_raw: float,
+    cm: wp.array2d(dtype=float),
+    off: int,
+    hsv: wp.array2d(dtype=float),
+    out_p: wp.array(dtype=float),
+    out_d: wp.array(dtype=float),
+):
+    p_eff, s_new, D, Dt = udamage_threshold(
+        0.0, p_raw, wp.mat33(0.0), 0.0, 0.0, wp.mat33(0.0), 0.0, 0.0, wp.identity(n=3, dtype=float),
+        1.0, 0.0, 0.0, 0.0, cm, 0, off, hsv, OMEGA_SLOT, 0, 1.0, 1.0
+    )
+    out_p[0] = p_eff
+    out_d[0] = D
 
 
 class TestConstitutiveDamage(unittest.TestCase):
@@ -68,7 +121,7 @@ class TestConstitutiveDamage(unittest.TestCase):
             "u_f": u_f,
         }
 
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=rho0,
             E=E,
             nu=nu,
@@ -80,7 +133,7 @@ class TestConstitutiveDamage(unittest.TestCase):
             damage_params=damage_params,
         )
 
-        driver = ConstitutiveDriver(matc, num_points=1, dx0=dx0)
+        driver = ConstitutiveDriver(cm, num_points=1, dx0=dx0)
         # Apply pure shear so pressure p == 0 => eta == 0
         # In pure shear at eta=0: ef = D1 + D2 = 0.15
         shear_rate = 1000.0
@@ -155,7 +208,7 @@ class TestConstitutiveDamage(unittest.TestCase):
             "shs": 5.0e7,
         }
 
-        matc = pack_material_constants(
+        cm = pack_material_constants(
             density0=rho0,
             E=E,
             nu=nu,
@@ -168,8 +221,8 @@ class TestConstitutiveDamage(unittest.TestCase):
         )
 
         # 1. Tension test (negative pressure => positive sigma_h)
-        driver_tens = ConstitutiveDriver(matc, num_points=1, dx0=dx0)
-        driver_tens.porosity = wp.array([0.01], dtype=float, device=driver_tens.device)
+        driver_tens = ConstitutiveDriver(cm, num_points=1, dx0=dx0)
+        driver_tens.porosity.assign(np.array([0.01], dtype=np.float32))   # a slot of hsv
         L_tens = np.zeros((3, 3), dtype=np.float32)
         L_tens[0, 0] = 100.0
         driver_tens.set_deformation_gradient_rate(L_tens)
@@ -183,7 +236,7 @@ class TestConstitutiveDamage(unittest.TestCase):
         self.assertGreater(damage_tens, 0.0, "Damage must increase with porosity")
 
         # 2. Compression test (positive pressure => negative sigma_h)
-        driver_comp = ConstitutiveDriver(matc, num_points=1, dx0=dx0)
+        driver_comp = ConstitutiveDriver(cm, num_points=1, dx0=dx0)
         # Note: driver_comp starts with 0 porosity
         L_comp = np.zeros((3, 3), dtype=np.float32)
         L_comp[0, 0] = -100.0
@@ -228,7 +281,7 @@ class TestConstitutiveDamage(unittest.TestCase):
         self.assertAlmostEqual(float(res[3]), 27.37, places=1)   # 7e3 /s, the Qamar rear zone
 
         deck = json.loads(strip_json_comments(
-            open(os.path.join(_REPO_ROOT, "data", "scenes", "hvi_axi_tantalum_qamar_spall.json")).read()))
+            open(os.path.join(_REPO_ROOT, "data", "scenes", "07-01_hvi_axi_tantalum_qamar_spall.json")).read()))
         deck["Materials"][0]["damage"]["m"] = "strength"
         deck["Materials"][0]["strength"] = {"plasticity": {"C": 0.0}}
         with tempfile.TemporaryDirectory() as d:
@@ -285,6 +338,101 @@ class TestConstitutiveDamage(unittest.TestCase):
         res = out.numpy()
         self.assertGreater(res[0], 0.0, "Flaws must activate above eps_min")
         self.assertGreater(res[1], 0.0, "Damage must grow when flaws are active")
+
+    def test_threshold_spall_damage(self):
+        """Verify threshold damage model from eos.spallPressure or damage.spallPressure."""
+        from warp_sph.materials import parse_material, DAMAGE_THRESHOLD
+        mat_entry = {
+            "name": "al_spall",
+            "density0": 2700.0,
+            "eos": {
+                "type": "linear",
+                "spallPressure": 1.2e9
+            },
+            "strength": {
+                "type": "hypoElastic",
+                "youngsModulus": 70e9,
+                "poissonRatio": 0.3
+            }
+        }
+        rec = parse_material(mat_entry, 0)
+        self.assertEqual(rec.damage_type, DAMAGE_THRESHOLD)
+        self.assertAlmostEqual(rec.damage_params[22], 1.2e9)
+
+
+    def test_udamage_threshold_subroutine(self):
+        """Direct test of udamage_threshold generic subroutine in a small kernel."""
+        p_spall = 1.0e9  # 1 GPa spall strength
+        lay, rows = registry.pack_material_table([{"k_damage": 5, "SPALL": p_spall}])
+        cm = wp.array(np.array(rows, np.float32), dtype=float, device="cuda:0")
+        off = lay.offset["damage"]
+        out_p = wp.zeros(1, dtype=float, device="cuda:0")
+        out_d = wp.zeros(1, dtype=float, device="cuda:0")
+
+        # 1. Below spall threshold (-p_raw = 0.5 GPa < 1.0 GPa)
+        p_sub = -0.5e9
+        hsv = wp.zeros((OMEGA_SLOT + 1, 1), dtype=float, device="cuda:0")
+        wp.launch(eval_udamage_threshold_kernel, dim=1, inputs=[p_sub, cm, off, hsv, out_p, out_d], device="cuda:0")
+        self.assertEqual(out_d.numpy()[0], 0.0)
+        self.assertAlmostEqual(out_p.numpy()[0], p_sub, places=2)
+
+        # 2. Exceeding spall threshold (-p_raw = 1.2 GPa > 1.0 GPa)
+        p_super = -1.2e9
+        wp.launch(eval_udamage_threshold_kernel, dim=1, inputs=[p_super, cm, off, hsv, out_p, out_d], device="cuda:0")
+        self.assertEqual(out_d.numpy()[0], 1.0)
+        # In tension (p < 0), full damage D=1 cuts tensile pressure to (1 - D)*p = 0
+        self.assertEqual(out_p.numpy()[0], 0.0)
+
+    def test_udamage_jc_subroutine(self):
+        """Direct test of udamage_johnson_cook generic subroutine in a small kernel."""
+        D1, D2, D3 = 0.05, 0.10, -1.5
+        lay, rows = registry.pack_material_table([{"k_damage": 1, "D1": D1, "D2": D2, "D3": D3,
+                                                    "UF": 0.001, "EFMIN": 1.0e-4}])
+        cm = wp.array(np.array(rows, np.float32), dtype=float, device="cuda:0")
+        off = lay.offset["damage"]
+        hsv = wp.zeros((OMEGA_SLOT + 1, 1), dtype=float, device="cuda:0")
+        out_p = wp.zeros(1, dtype=float, device="cuda:0")
+        out_d = wp.zeros(1, dtype=float, device="cuda:0")
+
+        tau = 200.0e6
+        s_dev = wp.mat33(0.0, tau, 0.0, tau, 0.0, 0.0, 0.0, 0.0, 0.0)
+        # At pure shear (p_raw = 0), triaxiality eta = 0 => ef = D1 + D2 = 0.15
+        ef_expected = D1 + D2
+        d_eps = 0.075  # Exactly half of failure strain
+        wp.launch(eval_udamage_jc_kernel, dim=1, inputs=[1.0e-5, 0.0, s_dev, d_eps, 293.0, cm, off, hsv, out_p, out_d], device="cuda:0")
+        omega = hsv.numpy()[OMEGA_SLOT, 0]
+        self.assertAlmostEqual(omega, 0.5, places=3)
+        self.assertEqual(out_d.numpy()[0], 0.0)
+
+    def test_udamage_jc_spall_pressure(self):
+        """The optional spall strength of the Johnson-Cook damage: tension beyond it fails the
+        particle without any plastic strain; below it, and without the key, nothing changes."""
+        p_spall = 1.0e9
+        base = {"k_damage": 1, "D1": 0.13, "D2": 0.13, "D3": -1.5, "UF": 0.001, "EFMIN": 0.0}
+        out_p = wp.zeros(1, dtype=float, device="cuda:0")
+        out_d = wp.zeros(1, dtype=float, device="cuda:0")
+        s0 = wp.mat33(0.0)
+        for card, p_raw, D_exp, p_exp in (({**base, "SPALL": p_spall}, -0.5e9, 0.0, -0.5e9),
+                                          ({**base, "SPALL": p_spall}, -1.2e9, 1.0, 0.0),
+                                          (base, -1.2e9, 0.0, -1.2e9)):
+            lay, rows = registry.pack_material_table([card])
+            cm = wp.array(np.array(rows, np.float32), dtype=float, device="cuda:0")
+            off = lay.offset["damage"]
+            hsv = wp.zeros((OMEGA_SLOT + 1, 1), dtype=float, device="cuda:0")
+            wp.launch(eval_udamage_jc_kernel, dim=1,
+                      inputs=[1.0e-5, p_raw, s0, 0.0, 293.0, cm, off, hsv, out_p, out_d], device="cuda:0")
+            self.assertEqual(out_d.numpy()[0], D_exp)
+            self.assertAlmostEqual(out_p.numpy()[0] / 1.0e9, p_exp / 1.0e9, places=6)
+            self.assertEqual(hsv.numpy()[OMEGA_SLOT, 0], 0.0)
+
+    def test_parse_jc_spall_pressure(self):
+        """damage.spallPressure of a Johnson-Cook card reaches damage_params[22]."""
+        from warp_sph.materials import parse_material
+        rec = parse_material({"name": "m", "library": "al2017_t4",
+                              "damage": {"model": "johnson_cook", "D1": 0.13, "D2": 0.13, "D3": -1.5,
+                                         "spallPressure": 2.5}}, 0)
+        self.assertEqual(rec.damage_type, DAMAGE_JOHNSON_COOK)
+        self.assertAlmostEqual(rec.damage_params[22], 2.5)
 
 
 if __name__ == "__main__":

@@ -30,20 +30,11 @@ def build_neighbours(solver):
     """Rebuild the hash grid and the neighbour list from the current positions, as the first
     lines of `SolidStep._advance` do.  Returns (nstart, j, code) as numpy arrays: the entries of
     particle i are j[nstart[i]:nstart[i+1]], with code the mirror-image code (0 direct)."""
+    solver._build_neighbour_list()
     N = solver.num_particles
-    dev = solver.device
-    solver.grid.build(points=solver.x, radius=solver.h)
-    g = solver.grid.id
-    wp.launch(solver.sk.nbr_count_kernel, dim=N, device=dev,
-              inputs=[g, solver.x, solver.h, solver.mmask, solver.ncnt])
-    wp.utils.array_scan(solver.ncnt, solver.nstart, inclusive=False)
     n_nbr = int(solver.nstart[N:].numpy()[0])
-    if n_nbr > solver.nbr.shape[0]:
-        solver.nbr = wp.empty(int(1.25 * n_nbr) + 1024, dtype=int, device=dev)
-    wp.launch(solver.sk.nbr_fill_kernel, dim=N, device=dev,
-              inputs=[g, solver.x, solver.h, solver.mmask, solver.nstart, solver.nbr])
     nstart = solver.nstart.numpy().astype(np.int64)
-    e = solver.nbr.numpy()[:n_nbr].astype(np.int64)
+    e = solver.nbr.numpy().reshape(-1)[:n_nbr].astype(np.int64)
     return nstart, e & NB_MASK, (e >> NB_SHIFT) & 3
 
 
@@ -53,9 +44,10 @@ def lam_and_L(solver):
     N = solver.num_particles
     wp.launch(solver.sk.grad_v_lam_kernel, dim=N, device=solver.device,
               inputs=[solver.nstart, solver.nbr, solver.x, solver.v, solver.V, solver.h,
-                      solver.dim_mode, solver.mmask, solver.axi_r_min,
+                      solver.h_p, solver.dim_mode, solver.mmask, solver.axi_r_min,
                       int(solver.kernel_correction), solver.corr_tol, solver.grad_v,
-                      solver.lam_tol, solver.lam, solver.L, solver.bnd_args])
+                      solver.lam_tol, solver.lam, solver.L, solver.bnd_args, solver.mat_ids,
+                      solver.body_id, solver.rdiag, solver.rforce])
     return solver.lam.numpy().copy()
 
 
@@ -80,14 +72,20 @@ def pair_rates(solver, p, s=None):
     dv = wp.zeros(N, dtype=float, device=dev)
     mu = wp.zeros(N, dtype=float, device=dev)
     shift = wp.zeros(N, dtype=wp.vec3, device=dev)
+    # no damper: its amplitude is a parameter of mat_solver_params, which goes in with it zeroed
+    msp_np = solver.msp.numpy().copy()
+    msp_np[:, int(ss.MSP_HG_ALPHA)] = 0.0
+    msp = wp.array(msp_np, dtype=float, device=dev)
     wp.launch(solver.sk.forces_kernel, dim=N, device=dev,
               inputs=[solver.nstart, solver.nbr, solver.x, solver.v, solver.V, solver.m, s_w, p_w,
-                      zeros, shift, solver.grad_v, zeros, zeros, solver.mat_ids, solver.body_id, solver.matc,
-                      wp.vec3(0.0, 0.0, 0.0), 1.0, solver.h, solver.dim_mode, solver.mmask,
+                      zeros, shift, solver.grad_v, zeros, zeros, solver.mat_ids, solver.body_id, solver.cm, msp,
+                      solver.temp, wp.vec3(0.0, 0.0, 0.0), 1.0, solver.h, solver.h_p, solver.dim_mode,
+                      solver.mmask,
                       solver.axi_r_min, int(solver.axi_conservative_x),
                       int(solver.axi_conservative_r), 0.0, solver.morris_d, 0.0, 0.0,
-                      solver.av_eps, 0, 0.0, solver.hg_V0, solver.hg_w0, 0.0, a, de, dv, mu,
-                      solver.bnd_args])
+                      solver.av_eps, 0, solver.hg_V0, solver.hg_w0, 0.0, a, de, dv, mu,
+                      solver.bnd_args, solver.hg_pow, solver.hsv, solver.tau_skew,
+                      solver.ale_pow, solver.c_now])
     return a.numpy(), de.numpy()
 
 
@@ -147,10 +145,9 @@ def ale_e_rates(solver, shift, e, dt):
     split = wp.zeros(2 * ss.ACC_SLOTS, dtype=wp.float64, device=dev)
     wp.launch(solver.sk.stress_rate_kernel, dim=N, device=dev,
               inputs=[solver.nstart, solver.nbr, solver.x, solver.V, solver.m, solver.grad_v,
-                      solver.s, solver.eps_p, solver.omega, solver.damage, sh, solver.mat_ids,
-                      solver.matc, float(dt), solver.h, solver.dim_mode, solver.mmask,
-                      solver.axi_r_min, 1, solver.porosity, solver.mu_max, solver.damage_t,
-                      solver.dsig, solver.d_eps_rate, solver.d_jcf, solver.d_por, solver.d_hjc,
+                      solver.s, sh, solver.mat_ids,
+                      solver.cm, float(dt), solver.h, solver.h_p, solver.dim_mode, solver.mmask,
+                      solver.axi_r_min, 1, solver.dsig, solver.dh,
                       solver.e_int, solver.dx0, solver.pst_ale_diffusion, solver.ale_e_rate,
-                      solver.ale_sums, split])
+                      solver.ale_sums, split, solver.hsv, solver.d_pc, solver.p])
     return solver.ale_e_rate.numpy().astype(np.float64)

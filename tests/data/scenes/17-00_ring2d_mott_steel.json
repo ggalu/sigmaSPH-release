@@ -1,0 +1,135 @@
+# ==============================================================================
+# Mott ring: a plane-strain steel ring in free uniform expansion, with a scattered
+# Johnson-Cook failure strain (reports/fragmentation_scatter_investigations_2026-10/fragmentation_scatter_investigations_2026-10.md (Part III) §5)
+# ==============================================================================
+# A long cylinder of mean radius R0 = 20 mm and wall w0 = 1 mm (plane strain, Mott's own
+# problem) is given the initial velocity v = k (x - centre) in the plane, a uniform radial
+# expansion at the hoop strain rate k = 12.5 / ms (V = k R0 = 250 m/s), and expands freely.
+# The material is elastic-perfectly plastic (Y = 0.5 GPa, H = 0), the closest match to
+# Mott's rigid-perfectly plastic ring, with a constant failure strain D1 = 0.1 (D2 to D5
+# zero) and the failure-strain scatter: a Gumbel-minimum multiplier of cv 0.1, whose hazard
+# is Mott's C exp(gamma eps) with gamma = pi / (sqrt(6) cv D1) = 128.3 (CODE_DESCRIPTION 6.7).
+# Mott's mean fragment length is L = (2 Y / (rho gamma))^(1/2) / eps_dot = 2.52 mm here,
+# about 50 fragments around the ring.  tools/mott_ring.py runs this deck at several rates
+# and seeds and counts the fragments.
+#
+# Choices.  The ring decelerates by about Y D1 / (rho V^2) = 10% of V before it fractures,
+# so V >= 250 m/s keeps the strain rate nearly constant, as Mott's theory assumes.  The
+# correlation length l = 0.25 mm = 2.5 dx0 makes the field smooth on the lattice and stays
+# well below L.  u_f = 0.002 mm takes D from 0 to 1 over a plastic strain of 0.02 past
+# initiation (l_c = dx0), a nearly instantaneous fracture.  The wall is 10 particles thick,
+# and a failed band is traction-free once about 2h - dx0 = 5 rows wide (6.7).
+#
+# Caveat.  divVelocity gives v_r = k r, so the wall also starts with a radial strain rate
+# +k (a 10% velocity difference across it) rather than the -k of an incompressible plastic
+# expansion; the free faces relieve the radial stress within a few wall transit times
+# (0.2 us each), against about 8 us to fracture.
+{
+  "Domain": {
+    "particleRadius": 0.05,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.02,
+    "maxSteps": 20000,
+    "stepsPerRenderUpdate": 5
+  },
+  "Erosion": {
+    "mode": "off"
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false,
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+  "Materials": [
+    {
+      "name": "mott_steel",
+      "density0": 7.85e-06,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 200.0,
+        "poissonRatio": 0.3,
+        "plasticity": {
+          "model": "linear",
+          "yieldStress": 0.5,
+          "hardeningModulus": 0.0
+        }
+      },
+      "damage": {
+        "model": "johnson_cook",
+        "D1": 0.1, "D2": 0.0, "D3": 0.0, "D4": 0.0, "D5": 0.0,
+        "failureDisplacement": 0.002,
+        "scatter": {
+          "distribution": "gumbel",
+          "cv": 0.1,
+          "correlationLength": 0.25,
+          "seed": 1
+        }
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0]
+  },
+  "Diffusion": {
+    "delta": 0.1,
+    "pairs": "sameMaterial"
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.005,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "superTimeStepping": {
+      "mode": "subcycle"
+    }
+  },
+  "Output": {
+    "netcdf": false,
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "damage"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "mott_steel",
+      "start": [-20.55, -20.55, 0.05],
+      "end": [20.5501, 20.5501, 0.0501],
+      "velocity": [0.0, 0.0, 0.0],
+      "divVelocity": [12.5, 12.5, 0.0],
+      "density": 7.85e-06,
+      "color": [150, 150, 165],
+      "shape": {
+        "type": "circle",
+        "radius": 20.5,
+        "innerRadius": 19.5,
+        "center": [0.0, 0.0, 0.0]
+      }
+    }
+  ]
+}

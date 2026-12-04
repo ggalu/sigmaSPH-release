@@ -1,0 +1,122 @@
+# ==============================================================================
+# Axisymmetric dogbone from a graded mesh, 30 elements across the radius
+# ==============================================================================
+# One level of the resolution study of reports/variable_h_dogbone_investigations_2026-10/variable_h_dogbone_investigations_2026-10.md (Part IV).
+# It is data/scenes/02-03_tensile_axi_dogbone_graded_mesh.json (15 elements across the radius,
+# 0.2 mm in the gauge) with only the mesh and the reference length changed; read that deck's
+# header for the specimen, the shift, the relaxation and the grip hold, which are the same here.
+#
+# The mesh, written by preprocessor/make_dogbone_axi_mesh.py --rows 30, divides every column into
+# 30 equal intervals from the axis to the outline, so that the elements are close to squares
+# of side R(x)/30: 0.1 mm in the gauge and 0.1667 mm in the heads. sqrt(A_i) runs from
+# 0.0998 to 0.166 mm (ratio 1.67), with 5760 particles; h_i = 3 sqrt(A_i).
+#
+# THE PARTICLE FILE IS NOT IN THE REPOSITORY (*.nc is ignored). Generate it first, from the
+# repository root:
+#   python3 preprocessor/make_dogbone_axi_mesh.py --rows 30 --out data/meshes/mesh_dogbone_axi_graded_r30.msh
+#   python3 preprocessor/mesh_to_particles_2d.py \
+#       --mesh data/meshes/mesh_dogbone_axi_graded_r30.msh --output data/particles/particles_dogbone_axi_graded_r30.nc --headless
+#
+# particleRadius is half the gauge spacing, as on the 15-row deck, so that the solver's reference
+# h and dx0 are those of the finest particle.
+# Unit system: mm, GPa, ms (density in kg/mm^3, velocity in mm/ms = m/s).
+# ==============================================================================
+{
+  "Domain": {
+    "particleRadius": 0.05,         # reference dx0 = 0.1 mm, the finest particle's
+    "supportRadiusFactor": 6.0,     # h_i = 3 sqrt(A_i)
+    "axisymmetric": true,           # (x, r) half-plane revolved about the x axis
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.5,                # grips have moved 5.83 mm each by then (ramp below)
+    "maxSteps": 400000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.02,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false
+  },
+  "Materials": [
+    {
+      "name": "specimen",
+      "library": "stainless_steel" #,   # JC strength A 0.31, B 1.0 GPa, n 0.65, C 0.02
+      #"damage": {
+      #  "model": "johnson_cook",      # DAM004: JC initiation + regularised softening
+      #  "D1": 0.05,                   # eps_f = [D1 + D2 exp(D3 eta)]
+      #  "D2": 3.44,                   #         x [1 + D4 ln eps_dot*] [1 + D5 T*]
+      #  "D3": -2.12,                  # eps_f(eta = 1/3) = 1.75, eps_f(0.6) = 1.01
+      #  "D4": 0.002,
+      #  "D5": 0.61,
+      #  "failureDisplacement": 0.1    # u_f [mm]: plastic opening from D = 0 to D = 1
+      #}
+    }
+  ],
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0],
+    "rampTime": 0.9                 # smoothstep ramp of the grip displacement, then hold
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,               # of the particle's own spacing
+    "aleMomentum": true,
+    "aleHistory": true,             # also carries omega and D with a shifted particle
+    "surfaceShift": "tangential",   # the default: surface particles slide along the outline
+    "gripHold": 3.0,                # but not those within 3 own spacings of a grip (header)
+    "initialRelaxation": 3000       # relax against the shift before t = 0 (at most 3000
+                                    # passes, to the default residual 0.03)
+  },
+  "Hourglass": {
+    "alpha": 4.0,
+    "superTimeStepping": {
+      "mode": "subcycle"
+    }
+  },
+  "Output": {
+    "netcdf": true,
+    "relaxationNetcdf": true,       # the initialRelaxation passes, to <scene>_relaxation_warp.nc
+    "constraints": true,
+    "constraintsInterval": 1,       # every step, for a smooth force-displacement curve
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "damage",         # D; jcOmega shows the initiation accumulator
+    "cameraMode": "front"
+  },
+  "ParticlesFile": "data/particles/particles_dogbone_axi_graded_r30.nc",
+  "SolidBlocks": [
+    {
+      "objectId": 0,                  # ties the file's object_id 0 to this material
+      "material": "specimen",
+      "color": [200, 120, 60]
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "left",                 # left head, pulled -10 mm over rampTime (as the lattice deck)
+      "region": [[-20, 0, -1.0], [-10, 20, 1.0]],
+      "components": "xy",
+      "displacement": [-10.0, 0.0, 0.0]
+    },
+    {
+      "name": "right",                # right head, pulled +10 mm over rampTime
+      "region": [[10.0, 0.0, -1.0], [20, 20.0, 1.0]],
+      "components": "xy",
+      "displacement": [10.0, 0.0, 0.0]
+    }
+  ]
+}

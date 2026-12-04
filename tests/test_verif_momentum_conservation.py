@@ -56,7 +56,16 @@ class TestMomentumConservation(unittest.TestCase):
         # p(x, y) = 1.0e5 * sin(2*pi*x / L) * cos(2*pi*y / L)
         p_np = (1.0e5 * np.sin(2.0 * math.pi * pos_np[:, 0] / size[0]) *
                 np.cos(2.0 * math.pi * pos_np[:, 1] / size[1])).astype(np.float32)
-        solver.p = wp.from_numpy(p_np, dtype=wp.float32, device="cuda:0")
+
+        # The solid step evaluates pressure from density via the equation of state
+        # in pressure_damage_kernel, so setting solver.p directly would be overwritten.
+        # Impose p consistently through the particle volumes:
+        # p = K * (rho / rho0 - 1) = K * (m / (V * rho0) - 1) => V = m / (rho0 * (1 + p / K))
+        mat = solver.scene_data.materials[0]
+        K = float(mat.K)
+        rho_target = solver.rho0 * (1.0 + p_np / K)
+        V_np = (solver.m.numpy() / rho_target).astype(np.float32)
+        solver.V = wp.from_numpy(V_np, dtype=wp.float32, device="cuda:0")
 
         # Non-uniform deviatoric stress tensor
         s_np = np.zeros((n_p, 3, 3), dtype=np.float32)

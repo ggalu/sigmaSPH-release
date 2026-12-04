@@ -1,0 +1,40 @@
+# Piekutowski (1996), NASA CR-4707, shot 4-1291. Values as printed in the report; velocities
+# normalized by the impact velocity V0 = 6.71 km/s. Columns: quantity, value, unit, source.
+# Point numbers are those of the report's Fig. 8 (on the cloud's axis: 1 front of the front
+# element, 2 rear of the front element / front of the centre element, 3 rear of the centre
+# element, 4 rear of the spall shell; off axis: 7-8 the pair at the edge of the centre element).
+quantity,value,unit,source
+projectile_diameter,9.53,mm,Table 1
+projectile_material,2017-T4 aluminium sphere,-,Table 1
+projectile_mass,1.2752,g,Table 1
+sheet_material,6061-T6 aluminium,-,Table 1
+sheet_thickness,0.0610,in,Table 1 (+-0.0001 in)
+sheet_thickness_mm,1.549,mm,0.0610 in x 25.4
+sheet_size,15.2 cm square held at the corners by screws,-,Section II.B.1 (sheets 1 mm or thicker)
+t_over_D,0.163,-,Table 4
+impact_velocity_V0,6.71,km/s,Table 4
+xray_time_t1,-3.1,us,Table 3 (pre-impact view)
+xray_time_t2,7.2,us,Table 3 (+-0.1 us)
+xray_time_t3,20.3,us,Table 3
+xray_time_t4,28.8,us,Table 3 (last radiograph)
+V1_axial,0.939,V0,Table 4 (front of front element)
+V2_axial,0.915,V0,Table 4
+V3_axial,0.928,V0,Table 4
+V4_axial,0.596,V0,Table 4 (rear of spall shell)
+V7_8_axial,0.916,V0,Table 4
+V7_8_diametral,0.161,V0,Table 4 (Concluded)
+Vr_spall_shell_radial,0.283,V0,Table 4 (Concluded)
+Vctr_centre_of_shell_arc,0.873,V0,Table 4 (Concluded)
+large_central_fragment_velocity,0.928,V0,Table 6
+large_central_fragment_equivalent_diameter,1.09,mm,Table 6
+hole_diameter_mean,0.652,in,Table 9 (0.650 and 0.653 in two directions)
+hole_diameter_over_D,1.739,-,Table 9
+pos_at_t3_point1,5.02,in,Table 3 (from front face of sheet; +-0.01 in)
+pos_at_t3_point2,4.81,in,Table 3
+pos_at_t3_point3,4.73,in,Table 3
+pos_at_t3_point4,2.98,in,Table 3
+pos_at_t3_point7_8,4.77,in,Table 3
+pos_at_t3_shell_arc_centre,4.64,in,Table 3
+diameter_at_t3_7_8,1.2?,in,Table 3 (Concluded); last digit illegible in the scan
+shell_radius_at_t3,1.67,in,Table 3 (Concluded)
+rear_of_large_fragment_at_t3,4.73,in,Table 3 (Concluded)

@@ -85,13 +85,21 @@ _FIELDS_OPTIONAL = [
     ("e_int", "e_int"),
     ("temperature", "temperature"),
     ("burn_f", "burn_f"),
-    ("damage", "damage"),
-    ("porosity", "porosity"),
     ("ale_e_work", "ale_e_work"),
-    ("damage_t", "damage_t"),
-    ("flaw_eps_min", "flaw_eps_min"),
-    ("jc_omega", "jc_omega"),
     ("h", "h"),                 # per-particle support radius, when it varies (3.9)
+    ("p_c", "p_c"),             # orthotropic coupling pressure (Anderson split)
+    ("d_fibre", "d_fibre"),     # orthotropic fiber failure max(d_1t, d_1c)
+    ("d_matrix", "d_matrix"),   # orthotropic matrix cracking max(d_2t, d_2c)
+    ("d_delam", "d_delam"),     # orthotropic delamination d_3t
+    ("d_shear", "d_shear"),     # orthotropic shear failure max(d_12, d_23, d_31)
+    ("d_1t", "d_1t"),           # longitudinal fiber tension damage
+    ("d_1c", "d_1c"),           # longitudinal fiber compression damage
+    ("d_2t", "d_2t"),           # transverse matrix tension damage
+    ("d_2c", "d_2c"),           # transverse matrix compression damage
+    ("d_3t", "d_3t"),           # through-thickness delamination damage
+    ("d_12", "d_12"),           # in-plane shear damage
+    ("d_23", "d_23"),           # transverse shear 2-3 damage
+    ("d_31", "d_31"),           # transverse shear 3-1 damage
 ]
 # Written as i4 so that OVITO offers them for selection and colour-by-type rather than
 # as continuous scalars.  Both are counts or flags, not measurements.
@@ -113,7 +121,7 @@ class NetCDFTrajectoryWriter:
     crashes or the window is closed, which is the normal way a run here ends.
     """
 
-    def __init__(self, path, domain_size, is_solid, two_d=False, extra_fields=()):
+    def __init__(self, path, domain_size, is_solid, two_d=False, extra_fields=(), entry_fields=()):
         """
         `two_d` is the caller's `ps.two_d`, true under plane strain and under
         axisymmetry alike: both lay a single layer of particles at one z with no z
@@ -122,6 +130,11 @@ class NetCDFTrajectoryWriter:
 
         `extra_fields` are further (dump key, variable name) pairs, written as f4 like
         the rest; the relaxation dump passes its per-particle residual this way.
+
+        `entry_fields` are the output names of the material models' declared entries
+        (constitutive/registry.py: damage, damage_t, jc_omega, porosity, ...), written, like
+        the optional fields, when the first dump holds them, so that a new model's state is
+        written without an edit here.
         """
         self.path = path
         self.domain_size = np.asarray(domain_size, dtype=float)
@@ -131,12 +144,15 @@ class NetCDFTrajectoryWriter:
             if not two_d:
                 self.fields += list(_FIELDS_SOLID_3D)
         self.fields += list(extra_fields)
+        self.entry_fields = tuple(entry_fields)
         self._ds = None
         self._vars = {}
         self.frames_written = 0
 
     def _create(self, n_particles, keys=()):
         self.fields += [(k, n) for k, n in _FIELDS_OPTIONAL if k in keys]
+        have = {n for _k, n in self.fields}
+        self.fields += [(n, n) for n in self.entry_fields if n in keys and n not in have]
 
         from netCDF4 import Dataset   # imported here so the dependency is only needed
                                       # by a run that actually asks for NetCDF output

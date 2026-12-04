@@ -1,0 +1,73 @@
+{
+  "Domain": {
+    "start": [0.0, 0.0, 0.0],
+    "end": [6.0, 0.5, 0.05],
+    "particleRadius": 0.025,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.2,
+    "duration": 0.0004,
+    "maxSteps": 5000,
+    "stepsPerRenderUpdate": 10,
+    "pairSoundSpeed": "off"
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": false,
+    "bulkViscosity": {
+      "quadratic": 1.5,
+      "lengthScale": "dx0"
+    },
+    "artificialViscosity": {
+      "alpha": 1.0,
+      "beta": 2.0
+    }
+  },
+  "Materials": [
+    {
+      "name": "flyer",
+      "library": "al2017_t4"
+    },
+    {
+      "name": "target",
+      "library": "al2017_t4"
+    }
+  ],
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0]
+  },
+  "Diffusion": {
+    "delta": 0.1,
+    "pairs": "sameMaterial"
+  },
+  "Hourglass": {
+    "alpha": 0.5
+  },
+  "Output": {
+    "netcdf": false
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "flyer",
+      "start": [0.025, 0.025, 0.0],
+      "end": [2.000, 0.475, 0.001],
+      "velocity": [2000.0, 0.0, 0.0],
+      "density": 2.79e-06
+    },
+    {
+      "objectId": 1,
+      "material": "target",
+      "start": [2.025, 0.025, 0.0],
+      "end": [5.975, 0.475, 0.001],
+      "velocity": [0.0, 0.0, 0.0],
+      "density": 2.79e-06
+    }
+  ]
+}
