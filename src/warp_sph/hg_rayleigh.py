@@ -48,6 +48,54 @@ from .kernel_math import spd_inverse_2x2
 from .solid_step import (NB_MASK, NB_SHIFT, kern_gW, kern_W, mir_c, mir_cm, nbr_at, qw,
                          spd_inverse_3x3, zero33)
 
+vec6 = wp.types.vector(length=6, dtype=float)
+
+
+@wp.func
+def mir_sym2(g: wp.vec3, code: int) -> wp.vec3:
+    """Mirror a 2D symmetric tensor stored as (xx, yy, xy)."""
+    sy = float(1.0)
+    if (code & 1) != 0:
+        sy = -1.0
+    return wp.vec3(g[0], g[1], sy * g[2])
+
+
+@wp.func
+def mir_sym3(g: vec6, code: int) -> vec6:
+    """Mirror a 3D symmetric tensor stored as (xx, yy, zz, xy, xz, yz)."""
+    sy = float(1.0)
+    sz = float(1.0)
+    if (code & 1) != 0:
+        sy = -1.0
+    if (code & 2) != 0:
+        sz = -1.0
+    return vec6(g[0], g[1], g[2], sy * g[3], sz * g[4], sy * sz * g[5])
+
+
+@wp.func
+def sym2_mul(g: wp.vec3, rv: wp.vec3) -> wp.vec3:
+    """Multiply 2D symmetric tensor (xx, yy, xy) by vector rv (with z=0)."""
+    return wp.vec3(g[0] * rv[0] + g[2] * rv[1], g[2] * rv[0] + g[1] * rv[1], 0.0)
+
+
+@wp.func
+def mir_cm2(M: wp.mat22, code: int) -> wp.mat22:
+    """Mirror a 2x2 matrix under y-reflection (code & 1)."""
+    sy = float(1.0)
+    if (code & 1) != 0:
+        sy = -1.0
+    return wp.mat22(M[0, 0], sy * M[0, 1], sy * M[1, 0], M[1, 1])
+
+
+@wp.func
+def sym3_mul(g: vec6, rv: wp.vec3) -> wp.vec3:
+    """Multiply 3D symmetric tensor (xx, yy, zz, xy, xz, yz) by vector rv."""
+    return wp.vec3(
+        g[0] * rv[0] + g[3] * rv[1] + g[4] * rv[2],
+        g[3] * rv[0] + g[1] * rv[1] + g[5] * rv[2],
+        g[4] * rv[0] + g[5] * rv[1] + g[2] * rv[2],
+    )
+
 
 @wp.kernel(enable_backward=False)
 def rl_group_kernel(mat_id: wp.array(dtype=int), body_id: wp.array(dtype=int), bgate: int,
@@ -61,25 +109,53 @@ def rl_group_kernel(mat_id: wp.array(dtype=int), body_id: wp.array(dtype=int), b
 
 
 @wp.kernel(enable_backward=False)
+def rl_pack_kernel(x: wp.array(dtype=wp.vec3), V: wp.array(dtype=float),
+                   damage: wp.array(dtype=float), mat_id: wp.array(dtype=int),
+                   body_id: wp.array(dtype=int), bgate: int, nbody: int,
+                   cm: wp.array2d(dtype=float), temp: wp.array(dtype=float),
+                   dim_mode: int, r_min: float, grp: wp.array(dtype=int),
+                   xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2)):
+    """Pack per-particle (x, y, z, w), (V, D), and code = grp * 2 + molten."""
+    i = wp.tid()
+    xi = x[i]
+    Vi = V[i]
+    wi = qw(Vi, xi[1], dim_mode, r_min)
+    mi = mat_id[i]
+    g = mi
+    if bgate != 0:
+        g = g * nbody + body_id[i]
+    Tm = cm[mi, CM_TM]
+    molten = 0
+    if Tm > 0.0 and temp[i] >= Tm:
+        molten = 1
+    grp[i] = g * 2 + molten
+    xw[i] = wp.vec4(xi[0], xi[1], xi[2], wi)
+    aux[i] = wp.vec2(Vi, damage[i])
+
+
+@wp.kernel(enable_backward=False)
 def rl_lmat_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
-                   x: wp.array(dtype=wp.vec3), V: wp.array(dtype=float),
-                   grp: wp.array(dtype=int), h: float, dim_mode: int, mmask: int,
-                   r_min: float, use_corr: int, tol: float, Lmat: wp.array(dtype=wp.mat33)):
+                   xw: wp.array(dtype=wp.vec4), grp: wp.array(dtype=int), h: float,
+                   dim_mode: int, mmask: int, use_corr: int, tol: float,
+                   Lmat: wp.array(dtype=wp.mat33)):
     """L_i: identity, or the regularised inverse of the same-material moment matrix E_i."""
     i = wp.tid()
     if use_corr == 0:
         Lmat[i] = wp.mat33(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
         return
-    xi = x[i]
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    gi = grp[i] >> 1
     E = zero33()
     k = nstart[i]
     while k < nstart[i + 1]:
         e = nbr_at(nbr, k)
         j = e & NB_MASK
         code = (e >> NB_SHIFT) & mmask
-        if grp[j] == grp[i]:
-            xjm = mir_c(x[j], code)
-            E = E + qw(V[j], x[j][1], dim_mode, r_min) * wp.outer(xjm - xi, kern_gW(xi - xjm, h, dim_mode))
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            E = E + xwj[3] * wp.outer(xjm - xi, kern_gW(xi - xjm, h, dim_mode))
         k += wp.int64(1)
     if dim_mode == 0:
         Lmat[i] = spd_inverse_3x3(E, tol)
@@ -89,28 +165,113 @@ def rl_lmat_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
 
 
 @wp.kernel(enable_backward=False)
-def rl_grad_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
-                   x: wp.array(dtype=wp.vec3), v: wp.array(dtype=wp.vec3),
-                   V: wp.array(dtype=float), grp: wp.array(dtype=int),
-                   Lmat: wp.array(dtype=wp.mat33), h: float, dim_mode: int, mmask: int,
-                   r_min: float, G: wp.array(dtype=wp.mat33)):
-    """G_i = sum_k w_k (v_k - v_i) (x) (L_i grad W_ik) over the same-material neighbours."""
+def rl_lmat_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                      xw: wp.array(dtype=wp.vec4), grp: wp.array(dtype=int), h: float,
+                      dim_mode: int, mmask: int, use_corr: int, tol: float,
+                      Lmat: wp.array(dtype=wp.mat22)):
+    """2D/axi L_i: 2x2 identity or regularised inverse of E_i."""
     i = wp.tid()
-    xi = x[i]
-    vi = v[i]
-    Li = Lmat[i]
-    g = zero33()
+    if use_corr == 0:
+        Lmat[i] = wp.mat22(1.0, 0.0, 0.0, 1.0)
+        return
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    gi = grp[i] >> 1
+    e00 = float(0.0)
+    e01 = float(0.0)
+    e10 = float(0.0)
+    e11 = float(0.0)
     k = nstart[i]
     while k < nstart[i + 1]:
         e = nbr_at(nbr, k)
         j = e & NB_MASK
         code = (e >> NB_SHIFT) & mmask
-        if grp[j] == grp[i]:
-            xjm = mir_c(x[j], code)
-            gW = Li * kern_gW(xi - xjm, h, dim_mode)
-            g = g + qw(V[j], x[j][1], dim_mode, r_min) * wp.outer(mir_c(v[j], code) - vi, gW)
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            dx = xjm[0] - xi[0]
+            dy = xjm[1] - xi[1]
+            gw = kern_gW(xi - xjm, h, dim_mode)
+            w = xwj[3]
+            e00 += w * dx * gw[0]
+            e01 += w * dx * gw[1]
+            e10 += w * dy * gw[0]
+            e11 += w * dy * gw[1]
         k += wp.int64(1)
-    G[i] = g
+    Lmat[i] = spd_inverse_2x2(wp.mat22(e00, e01, e10, e11), tol)
+
+
+@wp.kernel(enable_backward=False)
+def rl_grad_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                   xw: wp.array(dtype=wp.vec4), v: wp.array(dtype=wp.vec3),
+                   grp: wp.array(dtype=int), Lmat: wp.array(dtype=wp.mat33),
+                   h: float, dim_mode: int, mmask: int, G: wp.array(dtype=vec6)):
+    """sym(G_i) = sym(sum_k w_k (v_k - v_i) (x) (L_i grad W_ik)) in 3D, stored as (xx, yy, zz, xy, xz, yz)."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    vi = v[i]
+    Li = Lmat[i]
+    gi = grp[i] >> 1
+    gxx = float(0.0)
+    gyy = float(0.0)
+    gzz = float(0.0)
+    gxy = float(0.0)
+    gxz = float(0.0)
+    gyz = float(0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            gW = Li * kern_gW(xi - xjm, h, dim_mode)
+            dv = mir_c(v[j], code) - vi
+            w = xwj[3]
+            gxx += w * dv[0] * gW[0]
+            gyy += w * dv[1] * gW[1]
+            gzz += w * dv[2] * gW[2]
+            gxy += 0.5 * w * (dv[0] * gW[1] + dv[1] * gW[0])
+            gxz += 0.5 * w * (dv[0] * gW[2] + dv[2] * gW[0])
+            gyz += 0.5 * w * (dv[1] * gW[2] + dv[2] * gW[1])
+        k += wp.int64(1)
+    G[i] = vec6(gxx, gyy, gzz, gxy, gxz, gyz)
+
+
+@wp.kernel(enable_backward=False)
+def rl_grad_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                      xw: wp.array(dtype=wp.vec4), v: wp.array(dtype=wp.vec3),
+                      grp: wp.array(dtype=int), Lmat: wp.array(dtype=wp.mat22),
+                      h: float, dim_mode: int, mmask: int, G: wp.array(dtype=wp.vec3)):
+    """sym(G_i) in 2D/axisymmetry (v_z = 0), stored as (xx, yy, xy)."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    vi = v[i]
+    Li = Lmat[i]
+    gi = grp[i] >> 1
+    gxx = float(0.0)
+    gyy = float(0.0)
+    gxy = float(0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            gw = kern_gW(xi - xjm, h, dim_mode)
+            gW = Li * wp.vec2(gw[0], gw[1])
+            dv = mir_c(v[j], code) - vi
+            w = xwj[3]
+            gxx += w * dv[0] * gW[0]
+            gyy += w * dv[1] * gW[1]
+            gxy += 0.5 * w * (dv[0] * gW[1] + dv[1] * gW[0])
+        k += wp.int64(1)
+    G[i] = wp.vec3(gxx, gyy, gxy)
 
 
 @wp.func
@@ -125,27 +286,28 @@ def rl_pair_K(xi: wp.vec3, xj: wp.vec3, Vi: float, Vj: float, wi: float, wj: flo
 
 @wp.kernel(enable_backward=False)
 def rl_pass_a_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
-                     x: wp.array(dtype=wp.vec3), v: wp.array(dtype=wp.vec3),
-                     V: wp.array(dtype=float), m: wp.array(dtype=float),
-                     G: wp.array(dtype=wp.mat33), damage: wp.array(dtype=float),
+                     xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                     v: wp.array(dtype=wp.vec3), G: wp.array(dtype=vec6),
                      mat_id: wp.array(dtype=int), grp: wp.array(dtype=int),
-                     cm: wp.array2d(dtype=float),
-                     msp: wp.array2d(dtype=float), temperature: wp.array(dtype=float),
-                     h: float, V0: float, w0: float, dim_mode: int, mmask: int, r_min: float,
+                     cm: wp.array2d(dtype=float), msp: wp.array2d(dtype=float),
+                     h: float, V0: float, w0: float, dim_mode: int, mmask: int,
                      fA: wp.array(dtype=wp.vec3), Q: wp.array(dtype=wp.mat33),
                      R4: wp.array(dtype=float)):
-    """delta_ij for every neighbour; the direct force K delta e, Q_i, and 1/4 sum_j K delta^2."""
+    """3D pass A: delta_ij for every neighbour; direct force K delta e, Q_i, and 1/4 sum_j K delta^2."""
     i = wp.tid()
-    xi = x[i]
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
     vi = v[i]
     Gi = G[i]
     mi = mat_id[i]
-    rho0 = cm[mi, CM_RHO0]
-    cp = msp[mi, MSP_C_P]
-    hg = msp[mi, MSP_HG_ALPHA]
-    Tm = cm[mi, CM_TM]
-    Vi = V[i]
-    wi = qw(Vi, xi[1], dim_mode, r_min)
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
     f = wp.vec3(0.0, 0.0, 0.0)
     q = zero33()
     r4 = float(0.0)
@@ -154,17 +316,18 @@ def rl_pass_a_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int
         e = nbr_at(nbr, k)
         j = e & NB_MASK
         code = (e >> NB_SHIFT) & mmask
-        if grp[j] == grp[i]:
-            xjm = mir_c(x[j], code)
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
             rv = xjm - xi
             r = wp.length(rv)
-            molten = Tm > 0.0 and (temperature[i] >= Tm or temperature[j] >= Tm)
-            if r < h and r > 1.0e-9 and not molten:
+            if r < h and r > 1.0e-9:
                 ev = rv / r
-                Gb = 0.5 * (Gi + mir_cm(G[j], code))
-                d = wp.dot(mir_c(v[j], code) - vi - Gb * rv, ev)
-                K = rl_pair_K(xi, xjm, Vi, V[j], wi, qw(V[j], x[j][1], dim_mode, r_min), rho0,
-                              cp, hg, damage[i], damage[j], h, V0, w0, dim_mode)
+                Gb = 0.5 * (Gi + mir_sym3(G[j], code))
+                d = wp.dot(mir_c(v[j], code) - vi - sym3_mul(Gb, rv), ev)
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
                 f = f + (K * d) * ev
                 q = q + (0.5 * K * d) * wp.outer(ev, rv)
                 r4 = r4 + 0.25 * K * d * d
@@ -175,16 +338,70 @@ def rl_pass_a_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int
 
 
 @wp.kernel(enable_backward=False)
+def rl_pass_a_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                        xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                        v: wp.array(dtype=wp.vec3), G: wp.array(dtype=wp.vec3),
+                        mat_id: wp.array(dtype=int), grp: wp.array(dtype=int),
+                        cm: wp.array2d(dtype=float), msp: wp.array2d(dtype=float),
+                        h: float, V0: float, w0: float, dim_mode: int, mmask: int,
+                        fA: wp.array(dtype=wp.vec3), Q: wp.array(dtype=wp.mat22),
+                        R4: wp.array(dtype=float)):
+    """2D/axi pass A with symmetric 3-float G, 2x2 Q, and packed xw/aux."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
+    vi = v[i]
+    Gi = G[i]
+    mi = mat_id[i]
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
+    f = wp.vec3(0.0, 0.0, 0.0)
+    q = wp.mat22(0.0, 0.0, 0.0, 0.0)
+    r4 = float(0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            rv = xjm - xi
+            r = wp.length(rv)
+            if r < h and r > 1.0e-9:
+                ev = rv / r
+                Gb = 0.5 * (Gi + mir_sym2(G[j], code))
+                d = wp.dot(mir_c(v[j], code) - vi - sym2_mul(Gb, rv), ev)
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
+                f = f + (K * d) * ev
+                q = q + (0.5 * K * d) * wp.outer(wp.vec2(ev[0], ev[1]), wp.vec2(rv[0], rv[1]))
+                r4 = r4 + 0.25 * K * d * d
+        k += wp.int64(1)
+    fA[i] = f
+    Q[i] = q
+    R4[i] = r4
+
+
+@wp.kernel(enable_backward=False)
 def rl_pass_b_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
-                     x: wp.array(dtype=wp.vec3), V: wp.array(dtype=float),
-                     m: wp.array(dtype=float), grp: wp.array(dtype=int),
-                     Lmat: wp.array(dtype=wp.mat33), Q: wp.array(dtype=wp.mat33),
-                     fA: wp.array(dtype=wp.vec3), h: float, dim_mode: int, mmask: int,
-                     r_min: float, a: wp.array(dtype=wp.vec3)):
+                     xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                     grp: wp.array(dtype=int), Lmat: wp.array(dtype=wp.mat33),
+                     Q: wp.array(dtype=wp.mat33), fA: wp.array(dtype=wp.vec3),
+                     h: float, dim_mode: int, mmask: int, a: wp.array(dtype=wp.vec3)):
     """The adjoint of the gradient, added to the direct force; a = f / m."""
     i = wp.tid()
-    xi = x[i]
-    wi = qw(V[i], xi[1], dim_mode, r_min)
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
     QLi = Q[i] * Lmat[i]
     f = fA[i]
     k = nstart[i]
@@ -192,13 +409,311 @@ def rl_pass_b_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int
         e = nbr_at(nbr, k)
         p = e & NB_MASK
         code = (e >> NB_SHIFT) & mmask
-        if grp[p] == grp[i]:
-            xpm = mir_c(x[p], code)
+        if (grp[p] >> 1) == gi:
+            xwp = xw[p]
+            xpm = mir_c(wp.vec3(xwp[0], xwp[1], xwp[2]), code)
             QLp = mir_cm(Q[p], code) * mir_cm(Lmat[p], code)
-            f = f + wi * (QLp * kern_gW(xpm - xi, h, dim_mode))
-            f = f - qw(V[p], x[p][1], dim_mode, r_min) * (QLi * kern_gW(xi - xpm, h, dim_mode))
+            gw = kern_gW(xi - xpm, h, dim_mode)
+            f = f - wi * (QLp * gw) - xwp[3] * (QLi * gw)
         k += wp.int64(1)
     a[i] = f / m[i]
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_b_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                        xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                        grp: wp.array(dtype=int), Lmat: wp.array(dtype=wp.mat22),
+                        Q: wp.array(dtype=wp.mat22), fA: wp.array(dtype=wp.vec3),
+                        h: float, dim_mode: int, mmask: int, a: wp.array(dtype=wp.vec3)):
+    """2D/axi pass B with 2x2 Lmat and Q and packed xw."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
+    QLi = Q[i] * Lmat[i]
+    fx = fA[i][0]
+    fy = fA[i][1]
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        p = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[p] >> 1) == gi:
+            xwp = xw[p]
+            xpm = mir_c(wp.vec3(xwp[0], xwp[1], xwp[2]), code)
+            QLp = mir_cm2(Q[p], code) * mir_cm2(Lmat[p], code)
+            gw = kern_gW(xi - xpm, h, dim_mode)
+            gw2 = wp.vec2(gw[0], gw[1])
+            dp = wi * (QLp * gw2) + xwp[3] * (QLi * gw2)
+            fx -= dp[0]
+            fy -= dp[1]
+        k += wp.int64(1)
+    mi_inv = 1.0 / m[i]
+    a[i] = wp.vec3(fx * mi_inv, fy * mi_inv, 0.0)
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_a_cg_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                        xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                        v: wp.array(dtype=wp.vec3), G: wp.array(dtype=vec6),
+                        Lmat: wp.array(dtype=wp.mat33), mat_id: wp.array(dtype=int),
+                        grp: wp.array(dtype=int), cm: wp.array2d(dtype=float),
+                        msp: wp.array2d(dtype=float), h: float, V0: float, w0: float,
+                        dim_mode: int, mmask: int, fA: wp.array(dtype=wp.vec3),
+                        QL: wp.array(dtype=wp.mat33)):
+    """3D CG variant of pass A with symmetric 6-float G and packed xw/aux."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
+    vi = v[i]
+    Gi = G[i]
+    mi = mat_id[i]
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
+    f = wp.vec3(0.0, 0.0, 0.0)
+    q = zero33()
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            rv = xjm - xi
+            r = wp.length(rv)
+            if r < h and r > 1.0e-9:
+                ev = rv / r
+                Gb = 0.5 * (Gi + mir_sym3(G[j], code))
+                d = wp.dot(mir_c(v[j], code) - vi - sym3_mul(Gb, rv), ev)
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
+                f = f + (K * d) * ev
+                q = q + (0.5 * K * d) * wp.outer(ev, rv)
+        k += wp.int64(1)
+    fA[i] = f
+    QL[i] = q * Lmat[i]
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_a_cg_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                           xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                           v: wp.array(dtype=wp.vec3), G: wp.array(dtype=wp.vec3),
+                           Lmat: wp.array(dtype=wp.mat22), mat_id: wp.array(dtype=int),
+                           grp: wp.array(dtype=int), cm: wp.array2d(dtype=float),
+                           msp: wp.array2d(dtype=float), h: float, V0: float, w0: float,
+                           dim_mode: int, mmask: int, fA: wp.array(dtype=wp.vec3),
+                           QL: wp.array(dtype=wp.mat22)):
+    """2D/axi CG variant of pass A with symmetric 3-float G, 2x2 Lmat/QL, and packed xw/aux."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
+    vi = v[i]
+    Gi = G[i]
+    mi = mat_id[i]
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
+    f = wp.vec3(0.0, 0.0, 0.0)
+    q = wp.mat22(0.0, 0.0, 0.0, 0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            rv = xjm - xi
+            r = wp.length(rv)
+            if r < h and r > 1.0e-9:
+                ev = rv / r
+                Gb = 0.5 * (Gi + mir_sym2(G[j], code))
+                d = wp.dot(mir_c(v[j], code) - vi - sym2_mul(Gb, rv), ev)
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
+                f = f + (K * d) * ev
+                q = q + (0.5 * K * d) * wp.outer(wp.vec2(ev[0], ev[1]), wp.vec2(rv[0], rv[1]))
+        k += wp.int64(1)
+    fA[i] = f
+    QL[i] = q * Lmat[i]
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_b_sp_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                        xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                        grp: wp.array(dtype=int), QL: wp.array(dtype=wp.mat33),
+                        fA: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                        h: float, dim_mode: int, mmask: int, Sp: wp.array(dtype=wp.vec3),
+                        scal: wp.array(dtype=wp.float64)):
+    """Fused pass B + cg_sp: reads pre-multiplied QL, packed xw, single gradW."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
+    QLi = QL[i]
+    f = fA[i]
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        q = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[q] >> 1) == gi:
+            xwq = xw[q]
+            xqm = mir_c(wp.vec3(xwq[0], xwq[1], xwq[2]), code)
+            QLq = mir_cm(QL[q], code)
+            gw = kern_gW(xi - xqm, h, dim_mode)
+            f = f - wi * (QLq * gw) - xwq[3] * (QLi * gw)
+        k += wp.int64(1)
+    tau = float(scal[5])
+    pi = p[i]
+    s = m[i] * pi - tau * f
+    Sp[i] = s
+    wp.atomic_add(scal, 1, wp.float64(wp.dot(pi, s)))
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_b_sp_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                           xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                           grp: wp.array(dtype=int), QL: wp.array(dtype=wp.mat22),
+                           fA: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                           h: float, dim_mode: int, mmask: int, Sp: wp.array(dtype=wp.vec3),
+                           scal: wp.array(dtype=wp.float64)):
+    """2D/axi fused pass B + cg_sp with 2x2 QL and packed xw."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
+    QLi = QL[i]
+    fx = fA[i][0]
+    fy = fA[i][1]
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        q = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[q] >> 1) == gi:
+            xwq = xw[q]
+            xqm = mir_c(wp.vec3(xwq[0], xwq[1], xwq[2]), code)
+            QLq = mir_cm2(QL[q], code)
+            gw = kern_gW(xi - xqm, h, dim_mode)
+            gw2 = wp.vec2(gw[0], gw[1])
+            dp = wi * (QLq * gw2) + xwq[3] * (QLi * gw2)
+            fx -= dp[0]
+            fy -= dp[1]
+        k += wp.int64(1)
+    tau = float(scal[5])
+    pi = p[i]
+    mi_mass = m[i]
+    s = wp.vec3(mi_mass * pi[0] - tau * fx, mi_mass * pi[1] - tau * fy, 0.0)
+    Sp[i] = s
+    wp.atomic_add(scal, 1, wp.float64(wp.dot(pi, s)))
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_b_sp_buf_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                            xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                            grp: wp.array(dtype=int), QL: wp.array(dtype=wp.mat33),
+                            fA: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                            h: float, dim_mode: int, mmask: int, Sp: wp.array(dtype=wp.vec3),
+                            scal: wp.array(dtype=wp.float64), dot_buf: wp.array(dtype=float)):
+    """Fused pass B + cg_sp writing p.Sp to dot_buf for tile reduction, packed xw."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
+    QLi = QL[i]
+    f = fA[i]
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        q = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[q] >> 1) == gi:
+            xwq = xw[q]
+            xqm = mir_c(wp.vec3(xwq[0], xwq[1], xwq[2]), code)
+            QLq = mir_cm(QL[q], code)
+            gw = kern_gW(xi - xqm, h, dim_mode)
+            f = f - wi * (QLq * gw) - xwq[3] * (QLi * gw)
+        k += wp.int64(1)
+    tau = float(scal[5])
+    pi = p[i]
+    s = m[i] * pi - tau * f
+    Sp[i] = s
+    dot_buf[i] = wp.dot(pi, s)
+
+
+@wp.kernel(enable_backward=False)
+def rl_pass_b_sp_buf_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                               xw: wp.array(dtype=wp.vec4), m: wp.array(dtype=float),
+                               grp: wp.array(dtype=int), QL: wp.array(dtype=wp.mat22),
+                               fA: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                               h: float, dim_mode: int, mmask: int, Sp: wp.array(dtype=wp.vec3),
+                               scal: wp.array(dtype=wp.float64), dot_buf: wp.array(dtype=float)):
+    """2D/axi fused pass B + cg_sp with 2x2 QL and packed xw writing p.Sp to dot_buf."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    gi = grp[i] >> 1
+    QLi = QL[i]
+    fx = fA[i][0]
+    fy = fA[i][1]
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        q = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[q] >> 1) == gi:
+            xwq = xw[q]
+            xqm = mir_c(wp.vec3(xwq[0], xwq[1], xwq[2]), code)
+            QLq = mir_cm2(QL[q], code)
+            gw = kern_gW(xi - xqm, h, dim_mode)
+            gw2 = wp.vec2(gw[0], gw[1])
+            dp = wi * (QLq * gw2) + xwq[3] * (QLi * gw2)
+            fx -= dp[0]
+            fy -= dp[1]
+        k += wp.int64(1)
+    tau = float(scal[5])
+    pi = p[i]
+    mi_mass = m[i]
+    s = wp.vec3(mi_mass * pi[0] - tau * fx, mi_mass * pi[1] - tau * fy, 0.0)
+    Sp[i] = s
+    dot_buf[i] = wp.dot(pi, s)
+
+
+@wp.kernel(enable_backward=False)
+def cg_sum_tiled_kernel(buf: wp.array(dtype=float), scal: wp.array(dtype=wp.float64), idx: int):
+    """Block-level tile reduction in float64 into scal[idx] (one atomic per 256-thread block)."""
+    b = wp.tid()
+    t = wp.tile_load(buf, shape=256, offset=b * 256, bounds_check=True)
+    s = wp.tile_sum(wp.tile_astype(t, wp.float64))
+    wp.tile_atomic_add(scal, s, offset=idx)
+
+
+@wp.kernel(enable_backward=False)
+def cg_rr_buf_kernel(r: wp.array(dtype=wp.vec3), buf: wp.array(dtype=float)):
+    """Write |r_i|^2 to buf for tile reduction."""
+    i = wp.tid()
+    ri = r[i]
+    buf[i] = wp.dot(ri, ri)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -246,6 +761,279 @@ def rl_diag_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
                                   rho0, cp, hg, damage[i], damage[j], h, V0, w0, dim_mode)
         k += wp.int64(1)
     d[i] = m[i] + tau * s
+
+
+@wp.kernel(enable_backward=False)
+def rl_diag3_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                    xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                    m: wp.array(dtype=float), Lmat: wp.array(dtype=wp.mat33),
+                    mat_id: wp.array(dtype=int), grp: wp.array(dtype=int),
+                    cm: wp.array2d(dtype=float), msp: wp.array2d(dtype=float),
+                    h: float, V0: float, w0: float, dim_mode: int, mmask: int,
+                    tau: float, d3: wp.array(dtype=vec6)):
+    """Inverse of the 3x3 diagonal block D_i = m_i I + tau sum_j K_ij c_ij^2 (e_ij (x) e_ij), symmetric 6-float."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
+    mi = mat_id[i]
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
+    Li = Lmat[i]
+    gs = wp.vec3(0.0, 0.0, 0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            gs = gs + xwj[3] * (Li * kern_gW(xi - xjm, h, dim_mode))
+        k += wp.int64(1)
+    mi_mass = m[i]
+    D = wp.mat33(mi_mass, 0.0, 0.0, 0.0, mi_mass, 0.0, 0.0, 0.0, mi_mass)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            rv = xjm - xi
+            r = wp.length(rv)
+            if r < h and r > 1.0e-9:
+                ev = rv / r
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
+                c = 1.0 - 0.5 * wp.dot(gs, rv)
+                D = D + (tau * K * c * c) * wp.outer(ev, ev)
+        k += wp.int64(1)
+    Dinv = wp.inverse(D)
+    d3[i] = vec6(Dinv[0, 0], Dinv[1, 1], Dinv[2, 2], Dinv[0, 1], Dinv[0, 2], Dinv[1, 2])
+
+
+@wp.kernel(enable_backward=False)
+def rl_diag3_2d_kernel(nstart: wp.array(dtype=wp.int64), nbr: wp.array2d(dtype=int),
+                       xw: wp.array(dtype=wp.vec4), aux: wp.array(dtype=wp.vec2),
+                       m: wp.array(dtype=float), Lmat: wp.array(dtype=wp.mat22),
+                       mat_id: wp.array(dtype=int), grp: wp.array(dtype=int),
+                       cm: wp.array2d(dtype=float), msp: wp.array2d(dtype=float),
+                       h: float, V0: float, w0: float, dim_mode: int, mmask: int,
+                       tau: float, d3: wp.array(dtype=wp.vec3)):
+    """2D/axi preconditioner inverse stored as symmetric (xx, yy, xy), packed xw/aux."""
+    i = wp.tid()
+    xwi = xw[i]
+    xi = wp.vec3(xwi[0], xwi[1], xwi[2])
+    wi = xwi[3]
+    auxi = aux[i]
+    Vi = auxi[0]
+    Di = auxi[1]
+    mi = mat_id[i]
+    Cm = msp[mi, MSP_HG_ALPHA] * cm[mi, CM_RHO0] * (msp[mi, MSP_C_P] / h) / (w0 * V0)
+    grpi = grp[i]
+    gi = grpi >> 1
+    molt_i = grpi & 1
+    Li = Lmat[i]
+    gsx = float(0.0)
+    gsy = float(0.0)
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        if (grp[j] >> 1) == gi:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            gw = kern_gW(xi - xjm, h, dim_mode)
+            gW = Li * wp.vec2(gw[0], gw[1])
+            w = xwj[3]
+            gsx += w * gW[0]
+            gsy += w * gW[1]
+        k += wp.int64(1)
+    mi_mass = m[i]
+    d00 = mi_mass
+    d01 = float(0.0)
+    d11 = mi_mass
+    k = nstart[i]
+    while k < nstart[i + 1]:
+        e = nbr_at(nbr, k)
+        j = e & NB_MASK
+        code = (e >> NB_SHIFT) & mmask
+        grpj = grp[j]
+        if (grpj >> 1) == gi and (molt_i | (grpj & 1)) == 0:
+            xwj = xw[j]
+            xjm = mir_c(wp.vec3(xwj[0], xwj[1], xwj[2]), code)
+            rv = xjm - xi
+            r = wp.length(rv)
+            if r < h and r > 1.0e-9:
+                ev = rv / r
+                auxj = aux[j]
+                K = Cm * kern_W(r, h, dim_mode) * 0.5 * (Vi * xwj[3] + auxj[0] * wi) * (1.0 - wp.max(Di, auxj[1]))
+                c = 1.0 - 0.5 * (gsx * rv[0] + gsy * rv[1])
+                w_k = tau * K * c * c
+                d00 += w_k * ev[0] * ev[0]
+                d01 += w_k * ev[0] * ev[1]
+                d11 += w_k * ev[1] * ev[1]
+        k += wp.int64(1)
+    det = d00 * d11 - d01 * d01
+    inv_det = 1.0 / det
+    d3[i] = wp.vec3(d11 * inv_det, d00 * inv_det, -d01 * inv_det)
+
+
+@wp.kernel(enable_backward=False)
+def cg_start3_kernel(m: wp.array(dtype=float), a: wp.array(dtype=wp.vec3), v: wp.array(dtype=wp.vec3),
+                     d3: wp.array(dtype=vec6), tau: float, r: wp.array(dtype=wp.vec3),
+                     z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                     scal: wp.array(dtype=wp.float64)):
+    """3D x0 = v: r = tau m a(v); z = D^-1 r (symmetric 6-float); p = z."""
+    i = wp.tid()
+    ri = (tau * m[i]) * a[i]
+    zi = sym3_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    p[i] = zi
+    wp.atomic_add(scal, 0, wp.float64(wp.dot(ri, zi)))
+    wp.atomic_add(scal, 3, wp.float64(wp.dot(ri, ri)))
+    mv = m[i] * v[i]
+    wp.atomic_add(scal, 4, wp.float64(wp.dot(mv, mv)))
+
+
+@wp.kernel(enable_backward=False)
+def cg_start3_2d_kernel(m: wp.array(dtype=float), a: wp.array(dtype=wp.vec3), v: wp.array(dtype=wp.vec3),
+                        d3: wp.array(dtype=wp.vec3), tau: float, r: wp.array(dtype=wp.vec3),
+                        z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                        scal: wp.array(dtype=wp.float64)):
+    """2D/axi x0 = v: r = tau m a(v); z = D^-1 r (symmetric 3-float); p = z."""
+    i = wp.tid()
+    ri = (tau * m[i]) * a[i]
+    zi = sym2_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    p[i] = zi
+    wp.atomic_add(scal, 0, wp.float64(wp.dot(ri, zi)))
+    wp.atomic_add(scal, 3, wp.float64(wp.dot(ri, ri)))
+    mv = m[i] * v[i]
+    wp.atomic_add(scal, 4, wp.float64(wp.dot(mv, mv)))
+
+
+@wp.kernel(enable_backward=False)
+def cg_start3_zero_kernel(m: wp.array(dtype=float), d3: wp.array(dtype=vec6),
+                          x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                          z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                          scal: wp.array(dtype=wp.float64)):
+    """3D x0 = 0 (x holds v on entry): r = M v; x = 0; z = D^-1 r (symmetric 6-float); p = z."""
+    i = wp.tid()
+    ri = m[i] * x[i]
+    zi = sym3_mul(d3[i], ri)
+    x[i] = wp.vec3(0.0, 0.0, 0.0)
+    r[i] = ri
+    z[i] = zi
+    p[i] = zi
+    wp.atomic_add(scal, 0, wp.float64(wp.dot(ri, zi)))
+    rr = wp.float64(wp.dot(ri, ri))
+    wp.atomic_add(scal, 3, rr)
+    wp.atomic_add(scal, 4, rr)
+
+
+@wp.kernel(enable_backward=False)
+def cg_start3_zero_2d_kernel(m: wp.array(dtype=float), d3: wp.array(dtype=wp.vec3),
+                             x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                             z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                             scal: wp.array(dtype=wp.float64)):
+    """2D/axi x0 = 0 (x holds v on entry): r = M v; x = 0; z = D^-1 r (symmetric 3-float); p = z."""
+    i = wp.tid()
+    ri = m[i] * x[i]
+    zi = sym2_mul(d3[i], ri)
+    x[i] = wp.vec3(0.0, 0.0, 0.0)
+    r[i] = ri
+    z[i] = zi
+    p[i] = zi
+    wp.atomic_add(scal, 0, wp.float64(wp.dot(ri, zi)))
+    rr = wp.float64(wp.dot(ri, ri))
+    wp.atomic_add(scal, 3, rr)
+    wp.atomic_add(scal, 4, rr)
+
+
+@wp.kernel(enable_backward=False)
+def cg_update3_buf_kernel(x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                          z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                          Sp: wp.array(dtype=wp.vec3), d3: wp.array(dtype=vec6),
+                          scal: wp.array(dtype=wp.float64), dot_buf: wp.array(dtype=float)):
+    """3D x += alpha p, r -= alpha Sp, z = D^-1 r (symmetric 6-float); writes r.z to dot_buf."""
+    i = wp.tid()
+    alpha = float(0.0)
+    if scal[1] > wp.float64(0.0):
+        alpha = float(scal[0] / scal[1])
+    x[i] = x[i] + alpha * p[i]
+    ri = r[i] - alpha * Sp[i]
+    zi = sym3_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    dot_buf[i] = wp.dot(ri, zi)
+
+
+@wp.kernel(enable_backward=False)
+def cg_update3_buf_2d_kernel(x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                             z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                             Sp: wp.array(dtype=wp.vec3), d3: wp.array(dtype=wp.vec3),
+                             scal: wp.array(dtype=wp.float64), dot_buf: wp.array(dtype=float)):
+    """2D/axi x += alpha p, r -= alpha Sp, z = D^-1 r (symmetric 3-float); writes r.z to dot_buf."""
+    i = wp.tid()
+    alpha = float(0.0)
+    if scal[1] > wp.float64(0.0):
+        alpha = float(scal[0] / scal[1])
+    x[i] = x[i] + alpha * p[i]
+    ri = r[i] - alpha * Sp[i]
+    zi = sym2_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    dot_buf[i] = wp.dot(ri, zi)
+
+
+@wp.kernel(enable_backward=False)
+def cg_update3_kernel(x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                      z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                      Sp: wp.array(dtype=wp.vec3), d3: wp.array(dtype=vec6),
+                      scal: wp.array(dtype=wp.float64)):
+    """3D x += alpha p, r -= alpha Sp, z = D^-1 r (symmetric 6-float); adds r.z (new) and r.r."""
+    i = wp.tid()
+    alpha = float(0.0)
+    if scal[1] > wp.float64(0.0):
+        alpha = float(scal[0] / scal[1])
+    x[i] = x[i] + alpha * p[i]
+    ri = r[i] - alpha * Sp[i]
+    zi = sym3_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    wp.atomic_add(scal, 2, wp.float64(wp.dot(ri, zi)))
+    wp.atomic_add(scal, 3, wp.float64(wp.dot(ri, ri)))
+
+
+@wp.kernel(enable_backward=False)
+def cg_update3_2d_kernel(x: wp.array(dtype=wp.vec3), r: wp.array(dtype=wp.vec3),
+                         z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
+                         Sp: wp.array(dtype=wp.vec3), d3: wp.array(dtype=wp.vec3),
+                         scal: wp.array(dtype=wp.float64)):
+    """2D/axi x += alpha p, r -= alpha Sp, z = D^-1 r (symmetric 3-float); adds r.z (new) and r.r."""
+    i = wp.tid()
+    alpha = float(0.0)
+    if scal[1] > wp.float64(0.0):
+        alpha = float(scal[0] / scal[1])
+    x[i] = x[i] + alpha * p[i]
+    ri = r[i] - alpha * Sp[i]
+    zi = sym2_mul(d3[i], ri)
+    r[i] = ri
+    z[i] = zi
+    wp.atomic_add(scal, 2, wp.float64(wp.dot(ri, zi)))
+    wp.atomic_add(scal, 3, wp.float64(wp.dot(ri, ri)))
 
 
 @wp.kernel(enable_backward=False)
@@ -308,18 +1096,63 @@ def cg_dir_kernel(z: wp.array(dtype=wp.vec3), p: wp.array(dtype=wp.vec3),
 
 @wp.kernel(enable_backward=False)
 def cg_roll_kernel(scal: wp.array(dtype=wp.float64)):
-    """r.z <- r.z(new); clear p.Sp, r.z(new) and r.r for the next iteration."""
+    """r.z <- r.z(new); clear p.Sp, r.z(new), r.r and scal[6] for the next iteration."""
     scal[0] = scal[2]
     scal[1] = wp.float64(0.0)
     scal[2] = wp.float64(0.0)
     scal[3] = wp.float64(0.0)
+    scal[6] = wp.float64(0.0)
 
 
 @wp.kernel(enable_backward=False)
-def cg_clear_kernel(scal: wp.array(dtype=wp.float64)):
+def cg_clear_kernel(scal: wp.array(dtype=wp.float64), tau: float):
     scal[1] = wp.float64(0.0)
     scal[2] = wp.float64(0.0)
     scal[3] = wp.float64(0.0)
+    scal[5] = wp.float64(tau)
+
+
+@wp.kernel(enable_backward=False)
+def cg_init_ctrl_kernel(scal: wp.array(dtype=wp.float64), tau: float, tol2: float,
+                        cg_iters: int, ctrl: wp.array(dtype=wp.int32)):
+    """Initialise device-side CG loop control: ctrl[0] = continue flag, ctrl[1] = iters."""
+    scal[1] = wp.float64(0.0)
+    scal[2] = wp.float64(0.0)
+    scal[5] = wp.float64(tau)
+    bb = scal[4]
+    rr = scal[3]
+    ctrl[1] = 0
+    if cg_iters > 0:
+        if bb > wp.float64(0.0):
+            ctrl[0] = 1
+        else:
+            ctrl[0] = 0
+    else:
+        if bb > wp.float64(0.0) and rr > wp.float64(tol2) * bb:
+            ctrl[0] = 1
+        else:
+            ctrl[0] = 0
+    scal[3] = wp.float64(0.0)
+
+
+@wp.kernel(enable_backward=False)
+def cg_step_ctrl_kernel(scal: wp.array(dtype=wp.float64), tol2: float,
+                        cg_iters: int, ctrl: wp.array(dtype=wp.int32)):
+    """Update device-side CG iteration count and loop condition after a 2-iter block."""
+    it = ctrl[1] + 2
+    ctrl[1] = it
+    bb = scal[4]
+    rr = scal[6]
+    if cg_iters > 0:
+        if it < cg_iters:
+            ctrl[0] = 1
+        else:
+            ctrl[0] = 0
+    else:
+        if it < 200 and rr > wp.float64(tol2) * bb:
+            ctrl[0] = 1
+        else:
+            ctrl[0] = 0
 
 
 # ---------------------------------------------------------------------------------------------

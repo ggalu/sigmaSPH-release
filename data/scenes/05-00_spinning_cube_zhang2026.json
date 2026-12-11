@@ -1,0 +1,108 @@
+# ==============================================================================
+# Free elastic cube in rigid rotation: the 3D spinning cube of Zhang et al. (2026), stabilised
+# ==============================================================================
+# The cube of Lee et al. (2013) and Zhang, Zhao, Zhu and Hu, J. Comput. Phys. 550 (2026) 114646,
+# Section 5.1.4. It is the base deck of the benchmark Z3 of the CPC article on sigmaSPH; the decks of
+# the article's runs are in paper/decks/Z3_cube/.
+#
+# Physical configuration:
+#   - Body: a cube of side 1 m centred at the origin, with no contact, no grips, no gravity and no
+#     walls within reach.
+#   - Material: hypoelastic, E = 17 MPa, nu = 0.3, rho = 1100 kg/m^3.
+#   - Initial state: unstressed, rigid rotation omega = 50 rad/s about the vertical axis through
+#     the mass centre, set by rotVelocity. One revolution takes 0.1257 s; the run lasts 0.45 s,
+#     3.6 revolutions.
+#   - Stabilisers (a body under this tension needs all of them): the pairwise acoustic Riemann
+#     solver, particle shifting (Colle, fixed Mach number 0.05, displacement cap 0.05 dx0, ALE
+#     transport of history but not of momentum), delta-SPH density diffusion delta = 0.03, the
+#     hourglass damper alpha = 2, and a support of 3 dx0. The damper limits dt to about 0.3 of the
+#     acoustic step, so that the requested CFL of 0.3 is not the one that acts.
+#   - Correction: the full velocity-gradient correction (kernelCorrection true) with lEigTol 0.025.
+#   - Discretisation: dx0 = 0.05 m (particle radius 0.025 m), 8000 particles.
+#   - Unit system: SI (m, kg, s, Pa).
+#
+# Settings: the ALE transport of momentum is off and delta = 0.03. In single runs of 2026-10-29 to
+# 0.45 s with these settings, dL/L0 was -0.4% and dE/E0 -0.014% at dx0 = 0.05 m, against -1.5% and
+# -1.3% with the ALE transport of momentum and delta = 0.1; at dx0 = 0.025 m dL/L0 was -0.08% against
+# -1.1%. The cube stays whole. With the default Solver.lEigTol 0.1 the corners ended at 0.93 to 0.96
+# of their initial distance from the centre, where a finite-element reference gives 1.005 to 1.010;
+# with lEigTol 0.025 (this deck) they end at 0.98 to 0.99 and |dL/L0| is at most 0.14%. Without the
+# ALE transport a shifted particle keeps its velocity; this was tested on this smooth body only.
+# ==============================================================================
+{
+  "Domain": {
+    "start": [-1.0, -1.0, -1.0],
+    "end": [1.0, 1.0, 1.0],            # the cube stays far from the open boundary
+    "particleRadius": 0.025,           # dx0 = 0.05 m
+    "supportRadiusFactor": 6.0,        # kernel support 3 dx0
+    "boundary": "open"
+  },
+
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.45,                  # 3.6 revolutions at 50 rad/s
+    "maxSteps": 1000000,
+    "stepsPerRenderUpdate": 20
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,     # the spinning cube is in tension
+    "kernelCorrection": true,          # the full correction
+    "riemannSolver": true,             # dissipation of the pressure force
+    "lEigTol": 0.025                   # the guard of the correction acts on no particle of this cube; at 0.1 it deforms the corners
+  },
+
+  "Materials": [
+    {
+      "name": "rubber",
+      "density0": 1100.0,
+      "eos": { "type": "linear" },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 1.7e7,
+        "poissonRatio": 0.3
+      }
+    }
+  ],
+
+  "Load": { "gravitation": [0.0, 0.0, 0.0] },
+
+  "Hourglass": { "alpha": 2.0 },       # the rate damper
+
+  "Diffusion": { "delta": 0.03 },      # delta-SPH density diffusion; 0.03 is near the sign change of the dL/L0 error
+
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,                   # fixed Mach number of the shifting velocity
+    "maxShift": 0.05,                  # displacement cap, in dx0
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": false,              # without the ALE transport of momentum the cube conserves L and E better
+    "aleHistory": true
+  },
+
+  "Output": {
+    "netcdf": true,
+    "restart": true,                   # restart files by default
+    "restartEvery": 5,                 # one restart frame every 5 NetCDF frames
+    "timeInterval": 0.0025,            # one NetCDF frame every 0.0025 s
+    "colorField": "velocity"
+  },
+
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "rubber",
+      "start": [-0.5, -0.5, -0.5],
+      "end": [0.5, 0.5, 0.5],
+      "velocity": [0.0, 0.0, 0.0],
+      "rotVelocity": [0.0, 0.0, 50.0],  # rigid rotation about the mass centre, rad/s
+      "density": 1100.0,
+      "color": [90, 150, 200]
+    }
+  ]
+}

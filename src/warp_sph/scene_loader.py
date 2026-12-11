@@ -115,6 +115,7 @@ class SceneData:
     hourglass_alpha: float = 0.0
     hourglass_form: str = "rate"
     hourglass_xi_g: float = 2.0
+    hourglass_limiter_beta: float = 0.5
     hg_sts_mode: str = "off"
     hg_sts_stages: int = 0
     bulk_q: float = 0.0
@@ -133,6 +134,8 @@ class SceneData:
     contact_bodies: str = "weld"
     contact_max_volume_ratio: float = 0.0
     contact_gate_kinematics: bool = False
+    contact_tangential: str = "kept"
+    contact_riemann_normal: str = "pairline"
     contact_penalty: bool = False
     rpic_force: bool = False
     full_force: bool = False
@@ -578,6 +581,7 @@ def load_json_scene(filepath: str) -> SceneData:
     hourglass_alpha = float(hg_cfg.get("alpha", 0.0))
     hourglass_form = str(hg_cfg.get("form", "rate"))
     hourglass_xi_g = float(hg_cfg.get("xiG", 2.0))
+    hourglass_limiter_beta = float(hg_cfg.get("limiterBeta", 0.5))
     sts_cfg = hg_cfg.get("superTimeStepping", {})
     hg_sts_mode = str(sts_cfg.get("mode", "off")).lower() if sts_cfg else "off"
     hg_sts_stages = int(sts_cfg.get("stages", 0)) if sts_cfg else 0
@@ -594,6 +598,8 @@ def load_json_scene(filepath: str) -> SceneData:
     contact_bodies = str(ct_cfg.get("bodies", "weld")).lower()
     contact_max_volume_ratio = float(ct_cfg.get("maxVolumeRatio", 0.0))
     contact_gate_kinematics = bool(ct_cfg.get("gateKinematics", False))
+    contact_tangential = str(ct_cfg.get("tangential", "kept")).strip().lower()
+    contact_riemann_normal = str(ct_cfg.get("riemannNormal", "pairLine")).strip().lower()
     contact_penalty = bool(ct_cfg.get("penalty", False))
 
     # 11. Detonators
@@ -859,6 +865,7 @@ def load_json_scene(filepath: str) -> SceneData:
         hourglass_alpha=hourglass_alpha,
         hourglass_form=hourglass_form,
         hourglass_xi_g=hourglass_xi_g,
+        hourglass_limiter_beta=hourglass_limiter_beta,
         hg_sts_mode=hg_sts_mode,
         hg_sts_stages=hg_sts_stages,
         bulk_q=bulk_q,
@@ -874,6 +881,8 @@ def load_json_scene(filepath: str) -> SceneData:
         contact_bodies=contact_bodies,
         contact_max_volume_ratio=contact_max_volume_ratio,
         contact_gate_kinematics=contact_gate_kinematics,
+        contact_tangential=contact_tangential,
+        contact_riemann_normal=contact_riemann_normal,
         contact_penalty=contact_penalty,
         rpic_force=rpic_force,
         full_force=full_force,

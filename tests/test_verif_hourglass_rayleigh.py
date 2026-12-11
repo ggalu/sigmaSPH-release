@@ -47,8 +47,9 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 from warp_sph import WarpSPHSolver  # noqa: E402
-from warp_sph.hg_rayleigh import (rl_grad_kernel, rl_group_kernel, rl_lmat_kernel,  # noqa: E402
-                                  rl_pass_a_kernel, rl_pass_b_kernel)
+from warp_sph.hg_rayleigh import (rl_grad_2d_kernel, rl_grad_kernel, rl_lmat_2d_kernel,  # noqa: E402
+                                  rl_lmat_kernel, rl_pack_kernel, rl_pass_a_2d_kernel,
+                                  rl_pass_a_kernel, rl_pass_b_2d_kernel, rl_pass_b_kernel, vec6)
 from testkit import make_scene_data  # noqa: E402
 
 DECK = scene("02-00_tensile_axi_dogbone.json")
@@ -62,33 +63,39 @@ class _Rayleigh:
         N = s.num_particles
         dev = s.device
         self.grp = wp.zeros(N, dtype=int, device=dev)
-        wp.launch(rl_group_kernel, dim=N, device=dev,
-                  inputs=[s.mat_ids, s.body_id, bgate, s.n_body, self.grp])
-        self.L = wp.zeros(N, dtype=wp.mat33, device=dev)
-        self.G = wp.zeros(N, dtype=wp.mat33, device=dev)
-        self.Q = wp.zeros(N, dtype=wp.mat33, device=dev)
+        self.xw = wp.zeros(N, dtype=wp.vec4, device=dev)
+        self.aux = wp.zeros(N, dtype=wp.vec2, device=dev)
+        wp.launch(rl_pack_kernel, dim=N, device=dev,
+                  inputs=[s.x, s.V, s.damage, s.mat_ids, s.body_id, bgate, s.n_body, s.cm,
+                          s.temp, s.dim_mode, s.axi_r_min, self.grp, self.xw, self.aux])
+        lq_dtype = wp.mat33 if s.dim_mode == 0 else wp.mat22
+        self.L = wp.zeros(N, dtype=lq_dtype, device=dev)
+        self.G = wp.zeros(N, dtype=vec6 if s.dim_mode == 0 else wp.vec3, device=dev)
+        self.Q = wp.zeros(N, dtype=lq_dtype, device=dev)
         self.fA = wp.zeros(N, dtype=wp.vec3, device=dev)
         self.R4 = wp.zeros(N, dtype=float, device=dev)
         self.a = wp.zeros(N, dtype=wp.vec3, device=dev)
         self.common = (s.h, s.dim_mode, s.mmask, s.axi_r_min)
-        wp.launch(rl_lmat_kernel, dim=N, device=dev,
-                  inputs=[s.nstart, s.nbr, s.x, s.V, self.grp, *self.common, use_corr,
-                          s.corr_tol, self.L])
+        wp.launch(rl_lmat_kernel if s.dim_mode == 0 else rl_lmat_2d_kernel, dim=N, device=dev,
+                  inputs=[s.nstart, s.nbr, self.xw, self.grp, s.h, s.dim_mode, s.mmask,
+                          use_corr, s.corr_tol, self.L])
 
     def __call__(self, v_np):
         s = self.s
         N, dev = s.num_particles, s.device
-        h, dm, mm, rmin = self.common
+        h, dm, mm, _ = self.common
         v = wp.array(v_np.astype(np.float32), dtype=wp.vec3, device=dev)
-        wp.launch(rl_grad_kernel, dim=N, device=dev,
-                  inputs=[s.nstart, s.nbr, s.x, v, s.V, self.grp, self.L, h, dm, mm, rmin, self.G])
-        wp.launch(rl_pass_a_kernel, dim=N, device=dev,
-                  inputs=[s.nstart, s.nbr, s.x, v, s.V, s.m, self.G, s.damage, s.mat_ids, self.grp, s.cm,
-                          s.msp, s.temp, h, s.hg_V0, s.hg_w0, dm, mm, rmin, self.fA, self.Q,
-                          self.R4])
-        wp.launch(rl_pass_b_kernel, dim=N, device=dev,
-                  inputs=[s.nstart, s.nbr, s.x, s.V, s.m, self.grp, self.L, self.Q, self.fA,
-                          h, dm, mm, rmin, self.a])
+        k_grad = rl_grad_kernel if dm == 0 else rl_grad_2d_kernel
+        k_pass_a = rl_pass_a_kernel if dm == 0 else rl_pass_a_2d_kernel
+        k_pass_b = rl_pass_b_kernel if dm == 0 else rl_pass_b_2d_kernel
+        wp.launch(k_grad, dim=N, device=dev,
+                  inputs=[s.nstart, s.nbr, self.xw, v, self.grp, self.L, h, dm, mm, self.G])
+        wp.launch(k_pass_a, dim=N, device=dev,
+                  inputs=[s.nstart, s.nbr, self.xw, self.aux, v, self.G, s.mat_ids, self.grp,
+                          s.cm, s.msp, h, s.hg_V0, s.hg_w0, dm, mm, self.fA, self.Q, self.R4])
+        wp.launch(k_pass_b, dim=N, device=dev,
+                  inputs=[s.nstart, s.nbr, self.xw, s.m, self.grp, self.L, self.Q, self.fA,
+                          h, dm, mm, self.a])
         R = float(self.R4.numpy().astype(np.float64).sum())
         f = self.a.numpy().astype(np.float64) * s.m.numpy().astype(np.float64)[:, None]
         self.fA_np = self.fA.numpy().astype(np.float64)
@@ -278,11 +285,13 @@ class TestHourglassRayleighImplicit(unittest.TestCase):
         v[:, :2] = rng.normal(0.0, 1.0, size=(len(x), 2))
         m = s.m.numpy().astype(np.float64)
         N, dev = s.num_particles, s.device
-        wp.launch(__import__("warp_sph.hg_rayleigh", fromlist=["x"]).rl_group_kernel, dim=N,
-                  device=dev, inputs=[s.mat_ids, s.body_id, 0, s.n_body, s.rl_grp])
-        wp.launch(__import__("warp_sph.hg_rayleigh", fromlist=["x"]).rl_lmat_kernel, dim=N,
-                  device=dev, inputs=[s.nstart, s.nbr, s.x, s.V, s.rl_grp, s.h, s.dim_mode,
-                                      s.mmask, s.axi_r_min, 1, s.corr_tol, s.rl_L])
+        rl_mod = __import__("warp_sph.hg_rayleigh", fromlist=["x"])
+        wp.launch(rl_mod.rl_pack_kernel, dim=N, device=dev,
+                  inputs=[s.x, s.V, s.damage, s.mat_ids, s.body_id, 0, s.n_body, s.cm, s.temp,
+                          s.dim_mode, s.axi_r_min, s.rl_grp, s.rl_xw, s.rl_aux])
+        wp.launch(rl_mod.rl_lmat_2d_kernel, dim=N,
+                  device=dev, inputs=[s.nstart, s.nbr, s.rl_xw, s.rl_grp, s.h, s.dim_mode,
+                                      s.mmask, 1, s.corr_tol, s.rl_L])
         tau = 100.0 * 2.0 / (5.95 * 4.0 * float(s.msp.numpy()[0, 3]) / s.h)
         s.hg_yb.assign(v.astype(np.float32))
         s._rl_implicit(tau)
@@ -297,6 +306,127 @@ class TestHourglassRayleighImplicit(unittest.TestCase):
         self.assertLess(np.linalg.norm(res) / np.linalg.norm(m[:, None] * v), 1e-4)
         dP = np.abs((m[:, None] * (vp - v)).sum(0)).max()
         self.assertLess(dP / np.abs(m[:, None] * v).sum(), 1e-6)
+
+    def test_zero_start_fixed_iters_and_ke_diagnostic(self):
+        wp.init()
+        dx0 = 0.005
+        sd = make_scene_data(size=(0.2, 0.1, 0.5 * dx0), dx0=dx0, dim_mode=1,
+                             kernel_correction=True, hourglass_alpha=4.0)
+        sd.hourglass_form = "rayleigh"
+        sd.hg_sts_mode = "subcycle"
+        sd.kernel_correction = "full"
+        sd.hg_sts_integrator = "implicit"
+        sd.hg_cg_start = "zero"
+        sd.hg_cg_iters = 4
+        s = WarpSPHSolver(sd, device="cuda:0" if wp.is_cuda_available() else "cpu")
+        s.step()
+        rng = np.random.default_rng(19)
+        v = np.zeros((s.num_particles, 3), dtype=np.float32)
+        v[:, :2] = rng.normal(0.0, 1.0, size=(s.num_particles, 2))
+        m = s.m.numpy().astype(np.float64)
+        tau = 100.0 * 2.0 / (5.95 * 4.0 * float(s.msp.numpy()[0, 3]) / s.h)
+        s.v.assign(v)
+        s.hg_yb.assign(v)
+        s._rl_implicit(tau)
+        self.assertEqual(s.hg_cg_iters, 4)
+        vp = s.hg_yb.numpy().astype(np.float64)
+        ke0 = 0.5 * (m[:, None] * v.astype(np.float64) ** 2).sum()
+        ke1 = 0.5 * (m[:, None] * vp ** 2).sum()
+        self.assertLessEqual(ke1, ke0)
+        # Run 5 full steps with random velocity kicks and verify KE-change diagnostic stays <= 0
+        for _ in range(5):
+            s.v.assign(v)
+            s.step()
+            self.assertEqual(s.hg_cg_iters, 4)
+        self.assertLessEqual(float(s.hg_ke_delta_max_dev.numpy()[0]), 0.0)
+
+    def test_apply_every_macro_strang_and_restart(self):
+        import tempfile
+        from warp_sph.deck_check import DeckRefusedError
+        from warp_sph.restart import RestartWriter
+
+        wp.init()
+        dx0 = 0.005
+
+        def _make_sd(apply_every=1, split="start", mode="subcycle"):
+            sd = make_scene_data(size=(0.2, 0.1, 0.5 * dx0), dx0=dx0, dim_mode=1,
+                                 kernel_correction=True, hourglass_alpha=4.0)
+            rng = np.random.default_rng(29)
+            sd.positions = sd.positions.copy()
+            sd.positions[:, :2] += rng.normal(0.0, 0.03 * dx0, size=(len(sd.positions), 2)).astype(np.float32)
+            sd.velocities = np.zeros_like(sd.positions)
+            sd.velocities[:, :2] = rng.normal(0.0, 0.5, size=(len(sd.positions), 2)).astype(np.float32)
+            # subtract mean momentum so initial momentum is well-scaled and non-zero
+            sd.velocities[:, 0] += 0.25
+            sd.hourglass_form = "rayleigh"
+            sd.hg_sts_mode = mode
+            sd.hg_sts_split = split
+            sd.hg_apply_every = apply_every
+            sd.kernel_correction = "full"
+            sd.hg_sts_integrator = "implicit"
+            return sd
+
+        dev = "cuda:0" if wp.is_cuda_available() else "cpu"
+
+        # 1. Deck refusal when split != 'start'
+        with self.assertRaises(DeckRefusedError):
+            WarpSPHSolver(_make_sd(apply_every=4, split="kick"), device=dev)
+
+        # 2. applyEvery = 1 matches baseline (omitted key) bit-for-bit
+        sd_def = _make_sd(apply_every=1)
+        delattr(sd_def, "hg_apply_every")
+        s_def = WarpSPHSolver(sd_def, device=dev)
+        s_m1 = WarpSPHSolver(_make_sd(apply_every=1), device=dev)
+        for _ in range(12):
+            s_def.step()
+            s_m1.step()
+        for k, v_def in s_def.dump().items():
+            self.assertTrue(np.array_equal(v_def, s_m1.dump()[k]), f"mismatch in {k}")
+
+        # 3. applyEvery = 4: solves only at steps 0, 4, 8; monotonic HE; momentum conserved;
+        #    and mid-macro-step restart at step 6 is bit-identical to uninterrupted run
+        s_m4 = WarpSPHSolver(_make_sd(apply_every=4), device=dev)
+        m_np = s_m4.m.numpy().astype(np.float64)
+        p0 = (m_np[:, None] * s_m4.v.numpy().astype(np.float64)).sum(axis=0)
+        p_scale = float(np.abs(m_np[:, None] * s_m4.v.numpy().astype(np.float64)).sum())
+
+        tmp_dir = tempfile.mkdtemp(prefix="hg_apply_every_")
+        rst_path = os.path.join(tmp_dir, "mid_macro.nc")
+        rw = RestartWriter(rst_path, s_m4)
+
+        he_prev = 0.0
+        for step_idx in range(12):
+            s_m4.step()
+            he_now = float(s_m4.energy_terms()["stores"]["HE hourglass damper"])
+            if step_idx % 4 == 0:
+                self.assertGreater(s_m4.hg_cg_iters, 0, f"expected CG solve at step {step_idx}")
+                self.assertGreaterEqual(he_now, he_prev)
+            else:
+                self.assertEqual(s_m4.hg_cg_iters, 0, f"expected skipped solve at step {step_idx}")
+                self.assertEqual(he_now, he_prev)
+            he_prev = he_now
+            if step_idx == 5:
+                # after 6 steps (0..5), hg_tau_acc holds dt_4 + dt_5 > 0
+                self.assertGreater(s_m4.hg_tau_acc, 0.0)
+                rw.write()
+                rw.close()
+
+        self.assertEqual(s_m4._rl_solve_count, 3)
+        self.assertLessEqual(float(s_m4.hg_ke_delta_max_dev.numpy()[0]), 0.0)
+        p_end = (m_np[:, None] * s_m4.v.numpy().astype(np.float64)).sum(axis=0)
+        self.assertLess(float(np.abs(p_end - p0).max()) / p_scale, 1.0e-5)
+
+        # Restart from step 6 (mid-macro-step) and step to 12
+        s_rst = WarpSPHSolver(_make_sd(apply_every=4), device=dev)
+        s_rst.load_restart(rst_path, frame=0)
+        self.assertEqual(s_rst.step_count, 6)
+        self.assertGreater(s_rst.hg_tau_acc, 0.0)
+        for _ in range(6):
+            s_rst.step()
+        for k, v_ref in s_m4.dump().items():
+            self.assertTrue(np.array_equal(v_ref, s_rst.dump()[k]), f"restart mismatch in {k}")
+        os.remove(rst_path)
+        os.rmdir(tmp_dir)
 
 
 if __name__ == "__main__":

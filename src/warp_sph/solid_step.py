@@ -175,6 +175,7 @@ from .constitutive import (
     udamage_cocks_ashby,
     udamage_hjc,
     udamage_orthotropic,
+    udamage_cockcroft_latham,
 )
 
 # Plasticity kinds, as packed by materials.py
@@ -188,6 +189,7 @@ DMG_HJC = wp.constant(2)       # Holmquist-Johnson-Cook (DAM002)
 DMG_GK = wp.constant(3)        # HJC with a Grady-Kipp tension card (DAM003)
 DMG_THRESHOLD = wp.constant(5) # Threshold / Spall damage (DAM005)
 DMG_ORTHOTROPIC = wp.constant(6) # Orthotropic directional damage (Stage 2)
+DMG_CL = wp.constant(7)        # Cockcroft-Latham ductile fracture (DAM007)
 PLAST_HJC = wp.constant(3)
 PLAST_ZA = wp.constant(4)      # Zerilli-Armstrong, warp_sph.materials.PLASTICITY_ZERILLI_ARMSTRONG
 PLAST_LDF = wp.constant(5)     # low density foam strength, warp_sph.materials.PLASTICITY_LDF
@@ -757,6 +759,8 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
     RFORCE = C.get("RFORCE", 0) if (KC in (1, 2, 3) and SAME == 0) else 0
     # Solver.rotationCompletion (KC 1, 3D): G L + Omega (I - E_s L), Omega the rpic spin
     ROTC = C.get("ROTC", 0) if (KC == 1 and DIM == 0) else 0
+    # Contact.riemannNormal 'interface': own-body inward surface normal for cross-body Riemann pairs
+    CRN = C.get("CRN", 0) if (LAM != 0 and SAME == 0) else 0
     # the neighbours of an interior particle of the reference lattice (the count guard)
     NREF = float(C.get("NREF", 1))
 
@@ -784,6 +788,7 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
         body_id: wp.array(dtype=int),
         rdiag: wp.array(dtype=vec8),
         rforce: wp.array(dtype=vec8),
+        surf_n: wp.array(dtype=wp.vec3),
     ):
         """G_i = Sum_j w_j (v_j - v_i) (x) grad W_ij, optionally G @ spd_inverse(E, tol)
         (KC 1) or the rpic spin correction (KC 2, kernel_math.rpic_correct_*, with the moment
@@ -807,7 +812,9 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
         El = zero33()
         J_rot = wp.vec3(0.0, 0.0, 0.0)
         I_rot = zero33()
+        n_in = wp.vec3(0.0, 0.0, 0.0)
         nn = float(0.0)
+        has_nbr = int(0)
         k = nstart[i]
         while k < nstart[i + 1]:
             e = nbr_at(nbr, k)
@@ -827,7 +834,12 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
             if wp.static(KGATE != 0):
                 if body_id[j] != body_id[i]:
                     wg = 0.0
+            if wg > 0.0:
+                has_nbr = 1
             G = G + wg * wp.outer(mir_c(v[j], code) - vi, gW)
+            if wp.static(CRN != 0):
+                if body_id[j] == body_id[i]:
+                    n_in = n_in + wj * gW
             if wp.static(NN != 0):
                 if wg > 0.0 and wp.length_sq(gW) > 0.0:
                     nn = nn + 1.0
@@ -860,6 +872,8 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
                     hb = 0.5 * (h_p[i] + h)
                 gW = kern_gW(xi - xbm, hb, DIM)
                 wb = qw(bnd.Vb[bi], xbb[1], DIM, r_min)
+                if wb > 0.0:
+                    has_nbr = 1
                 G = G + wb * wp.outer(mir_c(bnd.vb[bi], code) - vi, gW)
                 if wp.static(NN != 0):
                     if wb > 0.0 and wp.length_sq(gW) > 0.0:
@@ -981,10 +995,14 @@ def _make_grad_v_kernel(C, LAM=0, SAME=0):
                          G[1, 0], G[1, 1], 0.0,
                          0.0, 0.0, 0.0)
         if DIM == 2:
+            hoop = vi[1] / r_axi(xi[1], r_min) if has_nbr != 0 else float(0.0)
             G = wp.mat33(G[0, 0], G[0, 1], 0.0,
                          G[1, 0], G[1, 1], 0.0,
-                         0.0, 0.0, vi[1] / r_axi(xi[1], r_min))
+                         0.0, 0.0, hoop)
         grad_v[i] = G
+        if wp.static(CRN != 0):
+            n_len = wp.length(n_in)
+            surf_n[i] = n_in / n_len if n_len > 1.0e-12 else wp.vec3(0.0, 0.0, 0.0)
 
     return grad_v_kernel
 
@@ -1598,7 +1616,7 @@ def _crack_weight(mi: int, mj: int, Dt_i: float, Dt_j: float, D_i: float, D_j: f
                   cm: wp.array2d(dtype=float), off_dmg: int) -> float:
     """SOLID.crack_diffusion_weight: 0 across a cracked Grady-Kipp or orthotropic bond, else 1.
     Also 0 across a failed particle (D >= 0.99) of the kinds whose tension D cuts (Johnson-Cook,
-    Cocks-Ashby, threshold), which master does not do: the failed particle expands freely, and
+    Cocks-Ashby, threshold, Cockcroft-Latham), which master does not do: the failed particle expands freely, and
     the diffusion would drain the density of its intact neighbour (CODE_DESCRIPTION 6.2)."""
     w = float(1.0)
     is_gk = _gk_on(cm, mi, off_dmg) == 1 and _gk_on(cm, mj, off_dmg) == 1
@@ -1608,8 +1626,8 @@ def _crack_weight(mi: int, mj: int, Dt_i: float, Dt_j: float, D_i: float, D_j: f
             w = 0.0
     dki = int(cm[mi, CM_K_DAMAGE])
     dkj = int(cm[mj, CM_K_DAMAGE])
-    cut_i = dki == DMG_JC or dki == DMG_CA or dki == DMG_THRESHOLD
-    cut_j = dkj == DMG_JC or dkj == DMG_CA or dkj == DMG_THRESHOLD
+    cut_i = dki == DMG_JC or dki == DMG_CA or dki == DMG_THRESHOLD or dki == DMG_CL
+    cut_j = dkj == DMG_JC or dkj == DMG_CA or dkj == DMG_THRESHOLD or dkj == DMG_CL
     if (cut_i and D_i >= 0.99) or (cut_j and D_j >= 0.99):
         w = 0.0
     return w
@@ -1689,6 +1707,7 @@ def _make_depsvol_kernel(C):
             du_i = shift[i] / dt
         acc = float(0.0)
         acc_d = float(0.0)
+        has_nbr = int(0)
         k = nstart[i]
         while k < nstart[i + 1]:
             e = nbr_at(nbr, k)
@@ -1697,6 +1716,7 @@ def _make_depsvol_kernel(C):
                 if body_id[j] != body_id[i]:
                     k += wp.int64(1)
                     continue
+            has_nbr = 1
             code = (e >> NB_SHIFT) & MMASK
             xj = x[j]
             xjm = mir_c(xj, code)
@@ -1731,11 +1751,12 @@ def _make_depsvol_kernel(C):
                 if wp.static(VARH != 0):
                     hb = 0.5 * (h_p[i] + h)
                 gW = kern_gW(xi - xbm, hb, DIM)
+                has_nbr = 1
                 acc = acc + _depsvol_pair(xi, xbm, vi, mir_c(bnd.vb[bi], code), du_i,
                                           wp.vec3(0.0, 0.0, 0.0), rho_i, rho_i,
                                           qw(bnd.Vb[bi], xbb[1], DIM, r_min), gW, PST, 0.0, 0.0, hb)
                 k += wp.int64(1)
-        if DIM == 2:
+        if DIM == 2 and has_nbr != 0:
             acc = acc - vi[1] / r_axi(xi[1], r_min)
         divergence[i] = acc
         wp.atomic_add(wd_acc, acc_slot(0, i), wp.float64(dt) * (wp.float64(V[i]) * wp.float64(p[i])
@@ -1891,6 +1912,7 @@ def _make_pressure_damage_kernel(C):
     D_CA = int(DMG_CA in DMGS)
     D_THR = int(DMG_THRESHOLD in DMGS)
     D_JC = int(DMG_JC in DMGS)
+    D_CL = int(DMG_CL in DMGS)
     D_HJC = int(DMG_HJC in DMGS or DMG_GK in DMGS)
     D_ORTHO = int(DMG_ORTHOTROPIC in DMGS)
     ORTHO = C.get("ORTHO", 1)
@@ -2062,6 +2084,12 @@ def _make_pressure_damage_kernel(C):
                         dt, p_raw, si, dep, Ti, Ld, lc_i, rs_i, R_i, g_ef, fe0, fe1, fn,
                         cm, mi, OFF_DMG, hsv, DMG0, i, rho, rho0)
                     d_done = 1
+            if wp.static(D_CL != 0):
+                if dk == DMG_CL:
+                    p_eff, s_new, D_o, Dt_o = udamage_cockcroft_latham(
+                        dt, p_raw, si, dep, Ti, Ld, lc_i, rs_i, R_i, g_ef, fe0, fe1, fn,
+                        cm, mi, OFF_DMG, hsv, DMG0, i, rho, rho0)
+                    d_done = 1
             if wp.static(D_HJC != 0):
                 if dk == DMG_HJC or dk == DMG_GK:
                     p_eff, s_new, D_o, Dt_o = udamage_hjc(
@@ -2108,6 +2136,72 @@ def _make_pressure_damage_kernel(C):
 # --------------------------------------------------------------------------- #
 #  forces  (second loop of SOLID.compute_stress_accelerations)
 # --------------------------------------------------------------------------- #
+@wp.func
+def _sym3_lambda_max(xx: float, yy: float, zz: float, xy: float, xz: float, yz: float, dim_mode: int) -> float:
+    """Largest eigenvalue of a symmetric 3x3 (or 2x2 when dim_mode != 0) matrix."""
+    if dim_mode != 0:
+        half_tr = 0.5 * (xx + yy)
+        half_df = 0.5 * (xx - yy)
+        return half_tr + wp.sqrt(half_df * half_df + xy * xy)
+    # 3D: 3 Jacobi sweeps (9 Givens rotations) on the 3x3 symmetric matrix
+    a00 = xx
+    a11 = yy
+    a22 = zz
+    a01 = xy
+    a02 = xz
+    a12 = yz
+    for _ in range(3):
+        if wp.abs(a01) > 1.0e-30:
+            tau = (a11 - a00) / (2.0 * a01)
+            t = 1.0 / (wp.abs(tau) + wp.sqrt(1.0 + tau * tau))
+            if tau < 0.0:
+                t = -t
+            c = 1.0 / wp.sqrt(1.0 + t * t)
+            s = t * c
+            a00_n = a00 - t * a01
+            a11_n = a11 + t * a01
+            a02_n = c * a02 - s * a12
+            a12_n = s * a02 + c * a12
+            a00 = a00_n
+            a11 = a11_n
+            a01 = 0.0
+            a02 = a02_n
+            a12 = a12_n
+        if wp.abs(a02) > 1.0e-30:
+            tau = (a22 - a00) / (2.0 * a02)
+            t = 1.0 / (wp.abs(tau) + wp.sqrt(1.0 + tau * tau))
+            if tau < 0.0:
+                t = -t
+            c = 1.0 / wp.sqrt(1.0 + t * t)
+            s = t * c
+            a00_n = a00 - t * a02
+            a22_n = a22 + t * a02
+            a01_n = c * a01 - s * a12
+            a12_n = s * a01 + c * a12
+            a00 = a00_n
+            a22 = a22_n
+            a02 = 0.0
+            a01 = a01_n
+            a12 = a12_n
+        if wp.abs(a12) > 1.0e-30:
+            tau = (a22 - a11) / (2.0 * a12)
+            t = 1.0 / (wp.abs(tau) + wp.sqrt(1.0 + tau * tau))
+            if tau < 0.0:
+                t = -t
+            c = 1.0 / wp.sqrt(1.0 + t * t)
+            s = t * c
+            a11_n = a11 - t * a12
+            a22_n = a22 + t * a12
+            a01_n = c * a01 - s * a02
+            a02_n = s * a01 + c * a02
+            a11 = a11_n
+            a22 = a22_n
+            a12 = 0.0
+            a01 = a01_n
+            a02 = a02_n
+    return wp.max(a00, wp.max(a11, a22))
+
+
 @wp.func
 def _hg_pair_accel(xi: wp.vec3, xj: wp.vec3, vi: wp.vec3, vj: wp.vec3, gv_i: wp.mat33,
                    gv_j: wp.mat33, wj: float, rho_i: float, rho0_i: float, cp_i: float,
@@ -2206,6 +2300,8 @@ def _make_forces_kernel(C):
     RIEMANN = C.get("RIEMANN", 0)
     RLIM = C.get("RLIM", 0)
     RCUR = C.get("RCUR", 0)
+    CTAN = C.get("CTAN", 0)
+    CRN = C.get("CRN", 0)
     ALLOW_NEG = C.get("ALLOW_NEG", 1)
     ORTHO = C.get("ORTHO", 0)
     RFORCE = C.get("RFORCE", 0)
@@ -2261,6 +2357,7 @@ def _make_forces_kernel(C):
         tau_skew: wp.array(dtype=wp.mat33),
         ale_pow: wp.array(dtype=float),
         c_now: wp.array(dtype=float),
+        surf_n: wp.array(dtype=wp.vec3),
     ):
         """SOLID.compute_stress_accel_task summed over neighbours, plus the axisymmetric
         geometric source and the damping term.  `HGI` adds the one-stage rate hourglass
@@ -2307,6 +2404,7 @@ def _make_forces_kernel(C):
         dvis = float(0.0)
         mu_max = float(0.0)
         kmom = wp.vec3(0.0, 0.0, 0.0)
+        has_nbr = int(0)
         k = nstart[i]
         while k < nstart[i + 1]:
             e = nbr_at(nbr, k)
@@ -2331,6 +2429,7 @@ def _make_forces_kernel(C):
             if wp.static(VARH != 0):
                 hh = 0.5 * (h_p[i] + h_p[j])
             if wp.length(r) < hh:
+                has_nbr = 1
                 gate = int(0)
                 if BGATE != 0:
                     if body_id[j] != body_id[i]:
@@ -2396,6 +2495,17 @@ def _make_forces_kernel(C):
                         if denom > 1.0e-12:
                             p_tot_j = pressure[j] + q_visc[j]
                             v_rel_n = wp.dot(vj - vi, r_hat)
+                            if wp.static(CRN != 0) and gate != 0:
+                                ni = surf_n[i]
+                                nj = surf_n[j]
+                                if mir >= 1:
+                                    nj = mir_c(nj, mir)
+                                n_diff = ni - nj
+                                nd_len = wp.length(n_diff)
+                                if nd_len > 1.0e-6:
+                                    n_hat = n_diff / nd_len
+                                    if wp.dot(n_hat, r_hat) > 0.0:
+                                        v_rel_n = wp.dot(vj - vi, n_hat)
                             lim = float(1.0)
                             if wp.static(RLIM != 0):
                                 # Zhang, Hu & Adams (2017): no dissipation in expansion, and
@@ -2418,6 +2528,9 @@ def _make_forces_kernel(C):
                         r_hat = r / wp.length(r)
                         if wp.dot(f, r_hat) < 0.0:
                             f = wp.vec3(0.0, 0.0, 0.0)
+                        elif wp.static(CTAN != 0):
+                            # Contact.tangential 'dropped': no shear across the contact
+                            f = wp.dot(f, r_hat) * r_hat
                     ratio = float(1.0)
                     if DIM == 2 and (AXCX != 0 or AXCR != 0):
                         ratio = 0.5 * (ri + r_axi(yj, r_min)) / ri
@@ -2493,14 +2606,14 @@ def _make_forces_kernel(C):
                             acc = acc + a_hg
                             acc_hg = acc_hg + a_hg
 
-                if PALE != 0:
-                    rho_j = m[j] / V[j]
-                    div_rho_v_du = ((rho_j * wp.dot(du_j, gW)) * vj
-                                    - (rho_i * wp.dot(du_i, gW)) * vi)
-                    div_rho_du = wp.dot(rho_j * du_j - rho_i * du_i, gW)
-                    a_ale = wj * (div_rho_v_du - vi * div_rho_du) / rho_i
-                    acc = acc + a_ale
-                    acc_ale = acc_ale + a_ale
+                    if PALE != 0:
+                        rho_j = m[j] / V[j]
+                        div_rho_v_du = ((rho_j * wp.dot(du_j, gW)) * vj
+                                        - (rho_i * wp.dot(du_i, gW)) * vi)
+                        div_rho_du = wp.dot(rho_j * du_j - rho_i * du_i, gW)
+                        a_ale = wj * (div_rho_v_du - vi * div_rho_du) / rho_i
+                        acc = acc + a_ale
+                        acc_ale = acc_ale + a_ale
             k += wp.int64(1)
 
         if wp.static(BND != 0):
@@ -2527,6 +2640,7 @@ def _make_forces_kernel(C):
                 if wp.static(VARH != 0):
                     hb = 0.5 * (h_p[i] + h)
                 if wp.length(r) < hb:
+                    has_nbr = 1
                     gW = kern_gW(r, hb, DIM)
                     wj = qw(bnd.Vb[bi], yj, DIM, r_min)
                     if wp.static(RIEMANN != 0):
@@ -2594,7 +2708,7 @@ def _make_forces_kernel(C):
                     wp.atomic_add(bnd.fb, bi, mir_c(-mass_i * dacc, mir))
                 k += wp.int64(1)
 
-        if DIM == 2:
+        if DIM == 2 and has_nbr != 0:
             inv_rho_r = 1.0 / (rho_i * ri)
             ag0 = float(0.0)
             if AXCX == 0:
@@ -2890,11 +3004,109 @@ def _make_dt_reduce_kernel(C):
 # --------------------------------------------------------------------------- #
 #  hourglass operator  (SOLID.compute_hg_accel, sts_stage, advect_*)
 # --------------------------------------------------------------------------- #
+def _make_hg_star_rate_kernel(C):
+    BGATE = C.get("BGATE", 0)
+    DIM = C["DIM"]
+    MMASK = C["MMASK"]
+    VARH = C.get("VARH", 0)
+
+    @wp.kernel(enable_backward=False, module="unique",
+               module_options={"fast_math": bool(C.get("FAST", 1))})
+    def hg_star_rate_kernel(
+        nstart: wp.array(dtype=wp.int64),
+        nbr: wp.array2d(dtype=int),
+        x: wp.array(dtype=wp.vec3),
+        V: wp.array(dtype=float),
+        m: wp.array(dtype=float),
+        damage: wp.array(dtype=float),
+        mat_id: wp.array(dtype=int),
+        body_id: wp.array(dtype=int),
+        cm: wp.array2d(dtype=float),
+        msp: wp.array2d(dtype=float),
+        temperature: wp.array(dtype=float),
+        h: float,
+        h_p: wp.array(dtype=float),
+        V0: float,
+        w0: float,
+        dim_mode: int,
+        mmask: int,
+        r_min: float,
+        star_rate: wp.array(dtype=float),
+    ):
+        """Local Gershgorin star-rate bound R_i = (2/m_i) lambda_max(sum_j K_ij e_ij (x) e_ij)."""
+        i = wp.tid()
+        xi = x[i]
+        Vi = V[i]
+        wi = qw(Vi, xi[1], DIM, r_min)
+        mi = mat_id[i]
+        rho0_i = cm[mi, CM_RHO0]
+        cp_i = msp[mi, MSP_C_P]
+        hg_i = msp[mi, MSP_HG_ALPHA]
+        D_i = damage[i]
+        Tm_i = cm[mi, CM_TM]
+        xx = float(0.0)
+        yy = float(0.0)
+        zz = float(0.0)
+        xy = float(0.0)
+        xz = float(0.0)
+        yz = float(0.0)
+        k = nstart[i]
+        while k < nstart[i + 1]:
+            e = nbr_at(nbr, k)
+            j = e & NB_MASK
+            mir = (e >> NB_SHIFT) & MMASK
+            xj = x[j]
+            if mir >= 1:
+                xj = mir_c(xj, mir)
+            gate = int(0)
+            if BGATE != 0:
+                if body_id[j] != body_id[i]:
+                    gate = 1
+            if mat_id[j] != mi:
+                gate = 1
+            hh = h
+            if wp.static(VARH != 0):
+                hh = 0.5 * (h_p[i] + h_p[j])
+            rv = xj - xi
+            rn = wp.length(rv)
+            if rn > 1.0e-9 and rn < hh and gate == 0:
+                molten = Tm_i > 0.0 and (temperature[i] >= Tm_i or temperature[j] >= Tm_i)
+                if not molten:
+                    V0p = V0
+                    w0p = w0
+                    if wp.static(VARH != 0):
+                        sp = hh / h
+                        sd = sp * sp
+                        if DIM == 0:
+                            sd = sd * sp
+                        V0p = V0 * sd
+                        w0p = w0 / sd
+                    Vj = V[j]
+                    wj = qw(Vj, xj[1], DIM, r_min)
+                    W_ij = kern_W(rn, hh, DIM)
+                    K_ij = hg_i * (cp_i / hh) * (W_ij / w0p) / V0p * rho0_i * 0.5 * (Vi * wj + Vj * wi) * (1.0 - wp.max(D_i, damage[j]))
+                    eh = rv / rn
+                    xx += K_ij * eh[0] * eh[0]
+                    yy += K_ij * eh[1] * eh[1]
+                    xy += K_ij * eh[0] * eh[1]
+                    if DIM == 0:
+                        zz += K_ij * eh[2] * eh[2]
+                        xz += K_ij * eh[0] * eh[2]
+                        yz += K_ij * eh[1] * eh[2]
+            k += wp.int64(1)
+        lmax = _sym3_lambda_max(xx, yy, zz, xy, xz, yz, DIM)
+        star_rate[i] = (2.0 / m[i]) * wp.max(lmax, 0.0)
+
+    return hg_star_rate_kernel
+
+
 def _make_hg_accel_kernel(C):
     AXCR = C["AXCR"]
     AXCX = C["AXCX"]
     BGATE = C.get("BGATE", 0)
     DIM = C["DIM"]
+    HG_BOUNDED = C.get("HG_BOUNDED", 0)
+    HG_GATE = C.get("HG_GATE", 0)
     MMASK = C["MMASK"]
     VARH = C.get("VARH", 0)
 
@@ -2924,6 +3136,9 @@ def _make_hg_accel_kernel(C):
         axi_cx: int,
         axi_cr: int,
         sub: float,
+        star_rate: wp.array(dtype=float),
+        lim_beta: float,
+        theta_over_sub: float,
         hg_a: wp.array(dtype=wp.vec3),
     ):
         """hg_a <- M hg_yb (SOLID.compute_hg_accel with _hg_rate_accel) over the
@@ -2980,13 +3195,48 @@ def _make_hg_accel_kernel(C):
                     ratio = float(1.0)
                     if DIM == 2:
                         ratio = 0.5 * (ri + r_axi(yj, r_min)) / ri
-                    wj = qw(V[j], yj, DIM, r_min)
-                    f = _hg_pair_limit(xi, xj, qw(V[i], xi[1], DIM, r_min), wj, rho_i,
-                                       m[j] / V[j], rho0_i, cp_i, D_i, damage[j], hg_i, hh,
-                                       V0p, w0p, DIM, sub)
-                    acc = acc + f * _hg_pair_accel(xi, xj, vi, vj, gv_i, gv_j, wj, rho_i,
-                                                   rho0_i, cp_i, D_i, damage[j], hg_i, hh, V0p,
-                                                   w0p, DIM, AXCX, AXCR, ratio)
+                    Vi = V[i]
+                    wi = qw(Vi, xi[1], DIM, r_min)
+                    Vj = V[j]
+                    wj = qw(Vj, yj, DIM, r_min)
+                    if wp.static(HG_BOUNDED != 0):
+                        rv_b = xj - xi
+                        rn_b = wp.length(rv_b)
+                        if rn_b > 1.0e-9:
+                            eh_b = rv_b / rn_b
+                            u_b = wp.dot(vj - vi, eh_b)
+                            d_b = wp.dot((vj - vi) - 0.5 * (gv_i + gv_j) * rv_b, eh_b)
+                            if d_b * u_b > 0.0:
+                                sgn_b = float(1.0)
+                                if u_b < 0.0:
+                                    sgn_b = -1.0
+                                d_lim = sgn_b * wp.min(d_b * sgn_b, (1.0 + lim_beta) * wp.abs(u_b))
+                                W_b = kern_W(rn_b, hh, DIM)
+                                K_b = hg_i * (cp_i / hh) * (W_b / w0p) / V0p * rho0_i * 0.5 * (Vi * wj + Vj * wi) * (1.0 - wp.max(D_i, damage[j]))
+                                f_b = float(1.0)
+                                rmax_b = wp.max(star_rate[i], star_rate[j])
+                                if theta_over_sub > 0.0 and rmax_b > 0.0:
+                                    f_b = wp.min(1.0, theta_over_sub / rmax_b)
+                                acc = acc + (f_b * K_b / m[i]) * d_lim * eh_b
+                    else:
+                        f = _hg_pair_limit(xi, xj, wi, wj, rho_i,
+                                           m[j] / Vj, rho0_i, cp_i, D_i, damage[j], hg_i, hh,
+                                           V0p, w0p, DIM, sub)
+                        if wp.static(HG_GATE != 0):
+                            rv_g = xj - xi
+                            rn_g = wp.length(rv_g)
+                            if rn_g > 1.0e-9:
+                                eh_g = rv_g / rn_g
+                                vp_g = wp.dot(vj - vi, eh_g)
+                                dg_g = wp.dot((vj - vi) - 0.5 * (gv_i + gv_j) * rv_g, eh_g)
+                                if dg_g * vp_g > 0.0:
+                                    acc = acc + f * _hg_pair_accel(xi, xj, vi, vj, gv_i, gv_j, wj, rho_i,
+                                                                   rho0_i, cp_i, D_i, damage[j], hg_i, hh, V0p,
+                                                                   w0p, DIM, AXCX, AXCR, ratio)
+                        else:
+                            acc = acc + f * _hg_pair_accel(xi, xj, vi, vj, gv_i, gv_j, wj, rho_i,
+                                                           rho0_i, cp_i, D_i, damage[j], hg_i, hh, V0p,
+                                                           w0p, DIM, AXCX, AXCR, ratio)
             k += wp.int64(1)
         hg_a[i] = acc
 
@@ -3104,6 +3354,59 @@ def sts_stage_kernel(yb: wp.array(dtype=wp.vec3), hg_a: wp.array(dtype=wp.vec3),
     """SOLID.sts_stage at (mu, nu) = (1, 0): every particle, constrained ones included."""
     i = wp.tid()
     yb[i] = yb[i] + sub * hg_a[i]
+
+
+@wp.kernel
+def hg_hold_kernel(bc_flag: wp.array(dtype=int), m: wp.array(dtype=float),
+                   yb: wp.array(dtype=wp.vec3), sub: float, hg_a: wp.array(dtype=wp.vec3),
+                   w_grip: wp.array(dtype=wp.float64)):
+    """Hourglass.superTimeStepping.holdConstrained: no damper acceleration on the components a
+    displacement constraint prescribes, so that they keep through the sub-steps the prescribed
+    velocity the damper is given for them (SolidStep._damper_apply). w_grip accumulates the work
+    a moving constraint does on the material through the damper in this sub-step,
+    -sub m a.v over the held components: the kinetic-energy drop of the free particles is the
+    dissipation minus this work, so _hg_grip_bank_kernel adds it to HE and to the constraint work."""
+    i = wp.tid()
+    flag = bc_flag[i]
+    if flag != 0:
+        a = hg_a[i]
+        v = yb[i]
+        w = float(0.0)
+        for d in range(3):
+            if (flag & (1 << d)) != 0:
+                w = w - sub * m[i] * a[d] * v[d]
+                a[d] = 0.0
+        hg_a[i] = a
+        if w != 0.0:
+            wp.atomic_add(w_grip, 0, wp.float64(w))
+
+
+@wp.kernel
+def _hg_grip_bank_kernel(w_grip: wp.array(dtype=wp.float64), he: wp.array(dtype=wp.float64),
+                         bc_work: wp.array(dtype=wp.float64)):
+    """holdConstrained: the work of a moving constraint through the damper into HE (so that HE is
+    the dissipation) and into the constraint work (so that the balance closes)."""
+    w = w_grip[0]
+    he[0] = he[0] + w
+    bc_work[0] = bc_work[0] + w
+    w_grip[0] = wp.float64(0.0)
+
+
+@wp.kernel
+def hg_restore_kernel(bc_flag: wp.array(dtype=int), v_before: wp.array(dtype=wp.vec3),
+                      yb: wp.array(dtype=wp.vec3)):
+    """holdConstrained: the constrained components of yb set to those of v_before (the
+    prescribed velocity at the start of the step on entry to the damper, the particle's own
+    velocity on exit)."""
+    i = wp.tid()
+    flag = bc_flag[i]
+    if flag != 0:
+        v = yb[i]
+        vb = v_before[i]
+        for d in range(3):
+            if (flag & (1 << d)) != 0:
+                v[d] = vb[d]
+        yb[i] = v
 
 
 @wp.kernel
@@ -3715,7 +4018,7 @@ def global_sums_kernel(
 # --------------------------------------------------------------------------- #
 #  per-deck specialisation
 # --------------------------------------------------------------------------- #
-SPECIALISED = ('nbr_count_kernel', 'nbr_fill_kernel', 'lam_grad_kernel', 'grad_v_kernel', 'stress_rate_kernel', 'stress_update_kernel', 'depsvol_kernel', 'pressure_damage_kernel', 'forces_kernel', 'rpic_skew_kernel', 'dt_reduce_kernel', 'hg_accel_kernel', 'pst_kernel')
+SPECIALISED = ('nbr_count_kernel', 'nbr_fill_kernel', 'lam_grad_kernel', 'grad_v_kernel', 'stress_rate_kernel', 'stress_update_kernel', 'depsvol_kernel', 'pressure_damage_kernel', 'forces_kernel', 'rpic_skew_kernel', 'dt_reduce_kernel', 'hg_star_rate_kernel', 'hg_accel_kernel', 'pst_kernel')
 
 
 def build_kernels(C):
@@ -3799,9 +4102,13 @@ def _monaghan_c_eff_kernel(mu_max: wp.array(dtype=float), mat_id: wp.array(dtype
 
 
 @wp.kernel
-def _he_bank_kernel(ke: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64)):
-    """SOLID.hg_ke_bank: HE += KE before the damper - KE after it."""
-    out[0] = out[0] + ke[0] - ke[1]
+def _he_bank_kernel(ke: wp.array(dtype=wp.float64), out: wp.array(dtype=wp.float64),
+                    dke_max: wp.array(dtype=wp.float64)):
+    """SOLID.hg_ke_bank: HE += KE before the damper - KE after it; track max(KE_after - KE_before)."""
+    dke = ke[1] - ke[0]
+    out[0] = out[0] - dke
+    if dke > dke_max[0]:
+        dke_max[0] = dke
 
 
 @wp.kernel
@@ -3975,7 +4282,10 @@ class SolidStep:
         self.L = wp.zeros(N, dtype=wp.mat33, device=self.device)
         self.pst_shift = wp.zeros(N, dtype=wp.vec3, device=self.device)
 
-        self.s = wp.zeros(N, dtype=wp.mat33, device=self.device)
+        if getattr(sd, "initial_s", None) is not None:
+            self.s = wp.array(sd.initial_s, dtype=wp.mat33, device=self.device)
+        else:
+            self.s = wp.zeros(N, dtype=wp.mat33, device=self.device)
         self._alloc_model_state()
         self.d_eps_prod = wp.zeros(N, dtype=float, device=self.device)
         self.von_mises = wp.zeros(N, dtype=float, device=self.device)
@@ -4244,7 +4554,7 @@ class SolidStep:
                 r.append(f"material '{m.name}': plasticity type {m.plasticity_type}")
             if m.damage_type not in (mat.DAMAGE_NONE, mat.DAMAGE_JOHNSON_COOK, mat.DAMAGE_COCKS_ASHBY,
                                      mat.DAMAGE_HJC, mat.DAMAGE_GRADY_KIPP, mat.DAMAGE_THRESHOLD,
-                                     mat.DAMAGE_ORTHOTROPIC):
+                                     mat.DAMAGE_ORTHOTROPIC, mat.DAMAGE_COCKCROFT_LATHAM):
                 r.append(f"material '{m.name}': damage type {m.damage_type}")
             hjc_parts = (m.eos_type == mat.EOS_HJC, m.plasticity_type == mat.PLASTICITY_HJC,
                          m.damage_type in (mat.DAMAGE_HJC, mat.DAMAGE_GRADY_KIPP))
@@ -4411,10 +4721,20 @@ class SolidStep:
                 r.append(f"Hourglass.form '{sd.hourglass_form}' with boundary particles")
             if sd.dim_mode == 0:
                 r.append(f"Hourglass.form '{sd.hourglass_form}' in three dimensions")
-        elif str(getattr(sd, "hourglass_form", "rate")).lower() != "rate":
+        elif str(getattr(sd, "hourglass_form", "rate")).lower() == "rate_bounded":
+            if str(getattr(sd, "hg_sts_mode", "off")).lower() != "subcycle":
+                r.append("Hourglass.form 'rate_bounded' without superTimeStepping.mode 'subcycle'")
+        elif str(getattr(sd, "hourglass_form", "rate")).lower() not in ("rate", "rate_gated"):
             r.append(f"Hourglass.form '{sd.hourglass_form}'")
         if getattr(sd, "riemann_sound_speed", "reference") == "current" and not sd.riemann_solver:
             r.append("Solver.riemannSoundSpeed 'current' needs Solver.riemannSolver")
+        if getattr(sd, "contact_tangential", "kept") == "dropped" and sd.contact_bodies != "frictionless":
+            r.append("Contact.tangential 'dropped' needs Contact.bodies 'frictionless'")
+        if getattr(sd, "contact_riemann_normal", "pairline") == "interface":
+            if sd.contact_bodies != "frictionless":
+                r.append("Contact.riemannNormal 'interface' needs Contact.bodies 'frictionless'")
+            if not sd.riemann_solver:
+                r.append("Contact.riemannNormal 'interface' needs Solver.riemannSolver")
         if getattr(sd, "contact_gate_kinematics", False):
             # without a pair dissipation that sees the approach speed, gated bodies pass
             # through each other (CODE_DESCRIPTION 6.8)
@@ -4429,6 +4749,17 @@ class SolidStep:
             r.append(f"bulkViscosity.lengthScale '{self.scene_data.bulk_len}'")
         if self._hg_any() and self.hg_sts_mode not in ("off", "subcycle"):
             r.append(f"hourglass superTimeStepping mode '{self.hg_sts_mode}'")
+        sts_cfg = ((sd.raw_config or {}).get("Hourglass", {}) or {}).get("superTimeStepping", {}) or {}
+        _apply_every_cfg = getattr(sd, "hg_apply_every", None)
+        apply_every = int(_apply_every_cfg if _apply_every_cfg is not None else sts_cfg.get("applyEvery", 1))
+        if apply_every < 1:
+            r.append(f"Hourglass.superTimeStepping.applyEvery ({apply_every}) must be at least 1")
+        elif apply_every > 1:
+            sts_mode = str(getattr(sd, "hg_sts_mode", "off")).lower()
+            sts_split = str(getattr(sd, "hg_sts_split", None) or sts_cfg.get("split", "kick")).lower()
+            if sts_mode != "subcycle" or sts_split != "start":
+                r.append("Hourglass.superTimeStepping.applyEvery > 1 requires "
+                         "superTimeStepping.mode 'subcycle' and split 'start'")
         hp = sd.h_particles
         if (hp is not None and len(hp) and float(np.min(hp)) != float(np.max(hp))
                 and not getattr(self, "neighbour_list_only", False)):
@@ -4466,7 +4797,7 @@ class SolidStep:
                inputs=[self.nstart, self.nbr, self.x, self.v, self.V, self.h, self.h_p,
                        self.dim_mode, self.mmask, self.axi_r_min, int(self.kernel_correction),
                        self.corr_tol, self.dsig, self.lam_tol, self.lam, self.L, ba,
-                       self.mat_ids, self.body_id, self.rdiag, self.rforce])
+                       self.mat_ids, self.body_id, self.rdiag, self.rforce, self.surf_n])
 
     def _hg_any(self) -> bool:
         """Whether any material that particles use has a damper."""
@@ -4697,6 +5028,11 @@ class SolidStep:
                 row["EFMIN"] = dp[6]
                 row["UF"] = dp[5]
                 row["SPALL"] = dp[22]
+            if m.damage_type == mat.DAMAGE_COCKCROFT_LATHAM:
+                # materials.py: W_cr in [0], u_f in [5], the spall pressure in [22]
+                row["WCR"] = dp[0]
+                row["UF"] = dp[5]
+                row["SPALL"] = dp[22]
             if getattr(m, "is_orthotropic", False):
                 row["k_elastic"] = 1.0
                 row["C11"] = float(m.ortho_C[0, 0])
@@ -4848,7 +5184,10 @@ class SolidStep:
         self.hg_sts_last = 1
         sts_card = ((sd.raw_config or {}).get("Hourglass", {}) or {}).get("superTimeStepping", {}) or {}
         self.hg_split = str(getattr(sd, "hg_sts_split", None) or sts_card.get("split", "kick")).lower()
+        _apply_every = getattr(sd, "hg_apply_every", None)
+        self.hg_apply_every = max(1, int(_apply_every if _apply_every is not None else sts_card.get("applyEvery", 1)))
         self.hg_tau_prev = 0.0
+        self.hg_tau_acc = 0.0
 
         self.dt = self.cfl * (self.h_min if self.var_h else self.h) / c_signal
         if self.viscosity > 0.0:
@@ -4878,11 +5217,19 @@ class SolidStep:
         # direct force and 1/4 sum K delta^2 per particle
         self.hg_rayleigh = self.hg_sts and str(getattr(sd, "hourglass_form", "rate")).lower() == "rayleigh"
         n_rl = has_n(self.hg_rayleigh)
-        self.rl_L = wp.zeros(n_rl, dtype=wp.mat33, device=dev)
-        self.rl_G = wp.zeros(n_rl, dtype=wp.mat33, device=dev)
-        self.rl_Q = wp.zeros(n_rl, dtype=wp.mat33, device=dev)
+        lq_dtype = wp.mat33 if self.dim_mode == 0 else wp.mat22
+        self.rl_L = wp.zeros(n_rl, dtype=lq_dtype, device=dev)
+        if self.hg_rayleigh:
+            from . import hg_rayleigh as rl
+            g_dtype = rl.vec6 if self.dim_mode == 0 else wp.vec3
+        else:
+            g_dtype = wp.vec3
+        self.rl_G = wp.zeros(n_rl, dtype=g_dtype, device=dev)
+        self.rl_Q = wp.zeros(n_rl, dtype=lq_dtype, device=dev)
         self.rl_fA = wp.zeros(n_rl, dtype=wp.vec3, device=dev)
         self.rl_R4 = wp.zeros(n_rl, dtype=float, device=dev)
+        self.rl_xw = wp.zeros(n_rl, dtype=wp.vec4, device=dev)
+        self.rl_aux = wp.zeros(n_rl, dtype=wp.vec2, device=dev)
         # superTimeStepping.integrator "implicit": backward Euler for the Rayleigh form, solved
         # by preconditioned conjugate gradients (hg_rayleigh.py), instead of explicit sub-steps
         sts = ((sd.raw_config or {}).get("Hourglass", {}) or {}).get("superTimeStepping", {}) or {}
@@ -4890,19 +5237,48 @@ class SolidStep:
         integ = getattr(sd, "hg_sts_integrator", None) or sts.get("integrator", "explicit")
         self.hg_implicit = str(integ).lower() == "implicit" and self.hg_rayleigh
         self.hg_cg_tol = float(getattr(sd, "hg_cg_tol", None) or sts.get("cgTol", 1.0e-5))
+        _cg_start = getattr(sd, "hg_cg_start", None)
+        self.hg_cg_start = str(_cg_start if _cg_start is not None else sts.get("cgStart", "v")).lower()
+        _cg_iters = getattr(sd, "hg_cg_iters", None)
+        self.hg_cg_iters_fixed = int(_cg_iters if _cg_iters is not None else sts.get("cgIters", 0))
+        _pre_every = getattr(sd, "hg_precond_every", None)
+        self.hg_precond_every = max(1, int(_pre_every if _pre_every is not None else sts.get("precondEvery", 1)))
+        self._rl_solve_count = 0
+        self._rl_precond_solve = -10 ** 9
+        self._rl_precond_tau = 0.0
+        self._rl_precond_N = -1
         self.hg_cg_iters = 0
         self.hg_cg_iters_max = 0
+        self.hg_ke_delta_max_dev = wp.zeros(1, dtype=wp.float64, device=dev)
         n_cg = has_n(self.hg_implicit)
         self.cg_r = wp.zeros(n_cg, dtype=wp.vec3, device=dev)
         self.cg_z = wp.zeros(n_cg, dtype=wp.vec3, device=dev)
         self.cg_p = wp.zeros(n_cg, dtype=wp.vec3, device=dev)
         self.cg_Sp = wp.zeros(n_cg, dtype=wp.vec3, device=dev)
-        self.cg_d = wp.zeros(n_cg, dtype=float, device=dev)
-        self.cg_scal = wp.zeros(5, dtype=wp.float64, device=dev)
+        if self.hg_implicit:
+            from . import hg_rayleigh as rl
+            d3_dtype = rl.vec6 if self.dim_mode == 0 else wp.vec3
+        else:
+            d3_dtype = wp.vec3
+        self.cg_d3 = wp.zeros(n_cg, dtype=d3_dtype, device=dev)
+        self.cg_scal = wp.zeros(7, dtype=wp.float64, device=dev)
+        self.cg_ctrl = wp.zeros(2, dtype=wp.int32, device=dev)
+        self._cg_graph = None
+        self._cg_graph_sig = None
         # superTimeStepping.count "measured": the sub-step count from the largest eigenvalue of
         # the damper operator, estimated by a warm-started power iteration every countEvery
         # steps (default 5, 8 iterations), times countSafety (default 1.3), instead of the fixed
         # lattice rate with the axis factor
+        # superTimeStepping.holdConstrained: the constrained components keep their prescribed
+        # velocity through the damper's sub-steps (hg_hold_kernel)
+        hold = getattr(sd, "hg_hold_constrained", None)
+        if hold is None:
+            hold = sts.get("holdConstrained", False)
+        self.hg_hold_constrained = bool(hold) and self.constraint_count > 0
+        # the velocity at the start of the step, which on the constrained components is the
+        # prescribed one; taken after the re-sort, before any kick
+        self.hg_vhold = wp.zeros(has_n(self.hg_hold_constrained), dtype=wp.vec3, device=dev)
+        self.hg_w_grip = wp.zeros(1, dtype=wp.float64, device=dev)
         cnt = getattr(sd, "hg_sts_count", None) or sts.get("count", "lattice")
         self.hg_count_measured = str(cnt).lower() == "measured" and self.hg_sts
         self.hg_count_every = int(sts.get("countEvery", 5))
@@ -4918,6 +5294,10 @@ class SolidStep:
         # configuration X (a per-particle array, so the re-sort carries it), F against it, and
         # the step's largest rate, zeta_eff and pair displacement
         form = str(getattr(sd, "hourglass_form", "rate")).lower()
+        self.hg_bounded = self.hg_sts and form == "rate_bounded"
+        hg_card_b = (sd.raw_config or {}).get("Hourglass", {}) or {}
+        self.hg_lim_beta = float(getattr(sd, "hourglass_limiter_beta", None) if getattr(sd, "hourglass_limiter_beta", None) is not None else hg_card_b.get("limiterBeta", 0.5))
+        self.hg_star_rate = wp.zeros(has_n(self.hg_bounded), dtype=float, device=dev)
         self.hg_poserr = self.hg_sts and form in ("mm_viscous", "epj_viscous")
         self.pe_strict = int(form == "mm_viscous")
         hg_card = (sd.raw_config or {}).get("Hourglass", {}) or {}
@@ -5064,6 +5444,10 @@ class SolidStep:
         # Solver.riemannSoundSpeed 'current': the impedance from sound_speed_kernel, each step
         self.riemann_current = (self.riemann_solver
                                 and getattr(sd, "riemann_sound_speed", "reference") == "current")
+        self.surf_n = wp.zeros(
+            N if (self.contact_bodies and self.riemann_solver
+                  and getattr(sd, "contact_riemann_normal", "pairline") == "interface") else 1,
+            dtype=wp.vec3, device=dev)
         self.c_now = wp.zeros(N if self.riemann_current else 1, dtype=float, device=dev)
         self.max_c_eff = wp.zeros(1, dtype=float, device=dev)
         # max |a|, and in entries 1 and 2 the flags of a non-finite particle (dt_reduce_kernel)
@@ -5196,10 +5580,16 @@ class SolidStep:
             PALE=int(self.pst_enabled and self.pst_ale_momentum), AVON=int(self.av_on),
             VISC=int(self.viscosity > 0.0),
             HGI=int(self.hg_on and not self.hg_sts),
+            HG_GATE=int(str(getattr(sd, "hourglass_form", "rate")).lower() == "rate_gated"),
+            HG_BOUNDED=int(self.hg_bounded),
             PAIR=self.dt_pair_mode_i, COLLE=int(self.pst_colle), MAMODE=self.pst_ma_mode_i,
             CLD=int(self.pst_clamp_disp), CLV=int(self.pst_clamp_vel),
             SURFNONE=int(self.pst_surface_none),
             BGATE=int(self.contact_bodies), KGATE=int(self.contact_gate_kinematics),
+            CTAN=int(bool(self.contact_bodies)
+                     and getattr(sd, "contact_tangential", "kept") == "dropped"),
+            CRN=int(bool(self.contact_bodies) and self.riemann_solver
+                    and getattr(sd, "contact_riemann_normal", "pairline") == "interface"),
             CPEN=int(self.contact_bodies and getattr(sd, "contact_penalty", False)),
             BND=int(self.bnd is not None), NLEV=self.nlev,
             VARH=int(self.var_h), GHOLD=int(gh > 0.0 and self.pst_enabled),
@@ -5303,6 +5693,10 @@ class SolidStep:
         self.ke64.zero_()
         launch(ke_kernel, dim=N, device=dev, inputs=[self.m, self.v, self.ke64])
         wp.copy(self.hg_yb, self.v)
+        if self.hg_hold_constrained:
+            # the damper sees the constrained components at their prescribed velocity, not at
+            # the velocity a half kick has added to them (split "kick")
+            launch(hg_restore_kernel, dim=N, device=dev, inputs=[self.bc_flag, self.hg_vhold, self.hg_yb])
         if recount and self.hg_rate > 0.0 and not self.hg_implicit:
             n_max = 1024 if self.hg_poserr else 32
             if self.hg_sts_stages > 0:
@@ -5315,27 +5709,33 @@ class SolidStep:
             # Hourglass.form "rayleigh": f = -dR/dv with the gradient of each sub-step's
             # own velocity (hg_rayleigh.py); L once per step, the positions being fixed
             from . import hg_rayleigh as rl
-            launch(rl.rl_group_kernel, dim=N, device=dev,
-                   inputs=[self.mat_ids, self.body_id, int(self.contact_bodies), self.n_body,
-                           self.rl_grp])
-            launch(rl.rl_lmat_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.V, self.rl_grp, h, dm, mm,
-                           rmin, int(self.kernel_correction == 1), self.corr_tol, self.rl_L])
+            launch(rl.rl_pack_kernel, dim=N, device=dev,
+                   inputs=[self.x, self.V, self.damage, self.mat_ids, self.body_id,
+                           int(self.contact_bodies), self.n_body, self.cm, self.temp, dm, rmin,
+                           self.rl_grp, self.rl_xw, self.rl_aux])
+            launch(rl.rl_lmat_kernel if dm == 0 else rl.rl_lmat_2d_kernel, dim=N, device=dev,
+                   inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_grp, h, dm, mm,
+                           int(self.kernel_correction == 1), self.corr_tol, self.rl_L])
         if self.hg_implicit:
             self._rl_implicit(tau)
-        for _ in range(self.hg_sts_last if (self.hg_rayleigh and not self.hg_implicit) else 0):
-            launch(rl.rl_grad_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.hg_yb, self.V, self.rl_grp,
-                           self.rl_L, h, dm, mm, rmin, self.rl_G])
-            launch(rl.rl_pass_a_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.hg_yb, self.V, self.m,
-                           self.rl_G, self.damage, self.mat_ids, self.rl_grp, self.cm, self.msp,
-                           self.temp, h, self.hg_V0, self.hg_w0, dm, mm, rmin, self.rl_fA,
-                           self.rl_Q, self.rl_R4])
-            launch(rl.rl_pass_b_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.V, self.m, self.rl_grp,
-                           self.rl_L, self.rl_Q, self.rl_fA, h, dm, mm, rmin, self.hg_a])
-            launch(sts_stage_kernel, dim=N, device=dev, inputs=[self.hg_yb, self.hg_a, sub])
+        if self.hg_rayleigh and not self.hg_implicit:
+            k_grad = rl.rl_grad_kernel if dm == 0 else rl.rl_grad_2d_kernel
+            k_pass_a = rl.rl_pass_a_kernel if dm == 0 else rl.rl_pass_a_2d_kernel
+            k_pass_b = rl.rl_pass_b_kernel if dm == 0 else rl.rl_pass_b_2d_kernel
+            for _ in range(self.hg_sts_last):
+                launch(k_grad, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.hg_yb, self.rl_grp,
+                               self.rl_L, h, dm, mm, self.rl_G])
+                launch(k_pass_a, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_aux, self.hg_yb,
+                               self.rl_G, self.mat_ids, self.rl_grp, self.cm, self.msp,
+                               h, self.hg_V0, self.hg_w0, dm, mm, self.rl_fA,
+                               self.rl_Q, self.rl_R4])
+                launch(k_pass_b, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.m, self.rl_grp,
+                               self.rl_L, self.rl_Q, self.rl_fA, h, dm, mm, self.hg_a])
+                self._hg_hold(sub)
+                launch(sts_stage_kernel, dim=N, device=dev, inputs=[self.hg_yb, self.hg_a, sub])
         for _ in range(self.hg_sts_last if self.hg_poserr else 0):
             from . import hg_poserr as pe
             launch(pe.pe_accel_kernel, dim=N, device=dev,
@@ -5344,15 +5744,31 @@ class SolidStep:
                            self.msp, h, dm, mm, rmin, self.dx0, self.pe_strict,
                            int(self.axi_conservative_x), int(self.axi_conservative_r),
                            self.hg_a])
+            self._hg_hold(sub)
             launch(sts_stage_kernel, dim=N, device=dev, inputs=[self.hg_yb, self.hg_a, sub])
+        if self.hg_bounded:
+            launch(sk.hg_star_rate_kernel, dim=N, device=dev,
+                   inputs=[self.nstart, self.nbr, self.x, self.V, self.m, self.damage,
+                           self.mat_ids, self.body_id, self.cm, self.msp, self.temp,
+                           h, self.h_p, self.hg_V0, self.hg_w0, dm, mm, rmin,
+                           self.hg_star_rate])
+            c_lim = 1.0 + self.hg_lim_beta
+            theta_over_sub = (1.6 / c_lim) / sub
+        else:
+            theta_over_sub = 0.0
         for _ in range(0 if (self.hg_rayleigh or self.hg_poserr) else self.hg_sts_last):
             launch(sk.hg_accel_kernel, dim=N, device=dev,
                    inputs=[self.nstart, self.nbr, self.x, self.hg_yb, self.V, self.m, hg_grad, self.damage,
                            self.mat_ids, self.body_id, self.cm, self.msp, self.temp,
                            h, self.h_p, self.hg_V0,
                            self.hg_w0, dm, mm, rmin, int(self.axi_conservative_x),
-                           int(self.axi_conservative_r), sub, self.hg_a])
+                           int(self.axi_conservative_r), sub, self.hg_star_rate,
+                           self.hg_lim_beta, theta_over_sub, self.hg_a])
+            self._hg_hold(sub)
             launch(sts_stage_kernel, dim=N, device=dev, inputs=[self.hg_yb, self.hg_a, sub])
+        if self.hg_hold_constrained:
+            # the constrained components leave the damper as they entered it
+            launch(hg_restore_kernel, dim=N, device=dev, inputs=[self.bc_flag, self.v, self.hg_yb])
         # self.v still holds the velocity before the damper, hg_yb the one after it
         if cross_dt > 0.0:
             # the kick after the damper acts on the damped velocity over cross_dt
@@ -5361,23 +5777,38 @@ class SolidStep:
         wp.copy(self.v, self.hg_yb)
         launch(_ke_post_kernel, dim=N, device=dev, inputs=[self.m, self.v, self.ke64])
         launch(acc_reduce_kernel, dim=2, device=dev, inputs=[self.ke64, self.ke64_tot])
-        launch(_he_bank_kernel, dim=1, device=dev, inputs=[self.ke64_tot, self.he_acc])
+        launch(_he_bank_kernel, dim=1, device=dev,
+               inputs=[self.ke64_tot, self.he_acc, self.hg_ke_delta_max_dev])
+        if self.hg_hold_constrained:
+            launch(_hg_grip_bank_kernel, dim=1, device=dev,
+                   inputs=[self.hg_w_grip, self.he_acc, self.bc_work])
+
+    def _hg_hold(self, sub):
+        """Hourglass.superTimeStepping.holdConstrained: zero the damper's acceleration on the
+        constrained components before a sub-step of length sub, and accumulate the work of a
+        moving constraint through the damper (hg_hold_kernel)."""
+        if self.hg_hold_constrained:
+            wp.launch(hg_hold_kernel, dim=self.num_particles, device=self.device,
+                      inputs=[self.bc_flag, self.m, self.hg_yb, sub, self.hg_a, self.hg_w_grip])
 
     def _rl_apply(self, vel):
         """a = -M^-1 A vel for the Rayleigh form (three passes), into self.hg_a."""
         from . import hg_rayleigh as rl
         N, dev = self.num_particles, self.device
-        h, dm, mm, rmin = self.h, self.dim_mode, self.mmask, self.axi_r_min
-        wp.launch(rl.rl_grad_kernel, dim=N, device=dev,
-                  inputs=[self.nstart, self.nbr, self.x, vel, self.V, self.rl_grp, self.rl_L, h,
-                          dm, mm, rmin, self.rl_G])
-        wp.launch(rl.rl_pass_a_kernel, dim=N, device=dev,
-                  inputs=[self.nstart, self.nbr, self.x, vel, self.V, self.m, self.rl_G,
-                          self.damage, self.mat_ids, self.rl_grp, self.cm, self.msp, self.temp, h,
-                          self.hg_V0, self.hg_w0, dm, mm, rmin, self.rl_fA, self.rl_Q, self.rl_R4])
-        wp.launch(rl.rl_pass_b_kernel, dim=N, device=dev,
-                  inputs=[self.nstart, self.nbr, self.x, self.V, self.m, self.rl_grp, self.rl_L,
-                          self.rl_Q, self.rl_fA, h, dm, mm, rmin, self.hg_a])
+        h, dm, mm = self.h, self.dim_mode, self.mmask
+        k_grad = rl.rl_grad_kernel if dm == 0 else rl.rl_grad_2d_kernel
+        k_pass_a = rl.rl_pass_a_kernel if dm == 0 else rl.rl_pass_a_2d_kernel
+        k_pass_b = rl.rl_pass_b_kernel if dm == 0 else rl.rl_pass_b_2d_kernel
+        wp.launch(k_grad, dim=N, device=dev,
+                  inputs=[self.nstart, self.nbr, self.rl_xw, vel, self.rl_grp, self.rl_L, h,
+                          dm, mm, self.rl_G])
+        wp.launch(k_pass_a, dim=N, device=dev,
+                  inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_aux, vel, self.rl_G,
+                          self.mat_ids, self.rl_grp, self.cm, self.msp, h,
+                          self.hg_V0, self.hg_w0, dm, mm, self.rl_fA, self.rl_Q, self.rl_R4])
+        wp.launch(k_pass_b, dim=N, device=dev,
+                  inputs=[self.nstart, self.nbr, self.rl_xw, self.m, self.rl_grp, self.rl_L,
+                          self.rl_Q, self.rl_fA, h, dm, mm, self.hg_a])
 
     def _lam_measure(self, iters=8):
         """hg_lam_est <- the largest eigenvalue of M^-1 A of the damper's sub-step operator on the
@@ -5400,12 +5831,13 @@ class SolidStep:
             self.pi_seeded = True
             iters = 30
         if self.hg_rayleigh:
-            launch(rl.rl_group_kernel, dim=N, device=dev,
-                   inputs=[self.mat_ids, self.body_id, int(self.contact_bodies), self.n_body,
-                           self.rl_grp])
-            launch(rl.rl_lmat_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.V, self.rl_grp, self.h,
-                           self.dim_mode, self.mmask, self.axi_r_min,
+            launch(rl.rl_pack_kernel, dim=N, device=dev,
+                   inputs=[self.x, self.V, self.damage, self.mat_ids, self.body_id,
+                           int(self.contact_bodies), self.n_body, self.cm, self.temp,
+                           self.dim_mode, self.axi_r_min, self.rl_grp, self.rl_xw, self.rl_aux])
+            launch(rl.rl_lmat_kernel if self.dim_mode == 0 else rl.rl_lmat_2d_kernel, dim=N, device=dev,
+                   inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_grp, self.h,
+                           self.dim_mode, self.mmask,
                            int(self.kernel_correction == 1), self.corr_tol, self.rl_L])
         else:
             if getattr(self, "_pi_G0", None) is None or self._pi_G0.shape[0] != N:
@@ -5424,7 +5856,7 @@ class SolidStep:
                                self.msp, self.temp, self.h, self.h_p, self.hg_V0, self.hg_w0,
                                self.dim_mode, self.mmask, self.axi_r_min,
                                int(self.axi_conservative_x), int(self.axi_conservative_r), 0.0,
-                               self.hg_a])
+                               self.hg_star_rate, self.hg_lim_beta, 0.0, self.hg_a])
             launch(rl.pi_quot_kernel, dim=N, device=dev,
                    inputs=[self.m, self.pi_w, self.hg_a, self.pi_v, self.pi_scal])
         lam = float(self.pi_scal.numpy()[1])
@@ -5438,32 +5870,135 @@ class SolidStep:
         from . import hg_rayleigh as rl
         N, dev = self.num_particles, self.device
         launch = wp.launch
-        launch(rl.rl_diag_kernel, dim=N, device=dev,
-               inputs=[self.nstart, self.nbr, self.x, self.V, self.m, self.damage, self.mat_ids,
-                       self.rl_grp, self.cm, self.msp, self.temp, self.h, self.hg_V0, self.hg_w0,
-                       self.dim_mode, self.mmask, self.axi_r_min, float(tau), self.cg_d])
+        dm = self.dim_mode
+        recompute_precond = (
+            self.hg_precond_every <= 1
+            or (self._rl_solve_count - self._rl_precond_solve) >= self.hg_precond_every
+            or self._rl_precond_tau <= 0.0
+            or abs(float(tau) - self._rl_precond_tau) > 0.1 * self._rl_precond_tau
+            or self._rl_precond_N != N
+        )
+        if recompute_precond:
+            k_diag3 = rl.rl_diag3_kernel if dm == 0 else rl.rl_diag3_2d_kernel
+            launch(k_diag3, dim=N, device=dev,
+                   inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_aux, self.m, self.rl_L,
+                           self.mat_ids, self.rl_grp, self.cm, self.msp,
+                           self.h, self.hg_V0, self.hg_w0, self.dim_mode, self.mmask,
+                           float(tau), self.cg_d3])
+            self._rl_precond_solve = self._rl_solve_count
+            self._rl_precond_tau = float(tau)
+            self._rl_precond_N = N
         self.cg_scal.zero_()
-        self._rl_apply(self.hg_yb)
-        launch(rl.cg_start_kernel, dim=N, device=dev,
-               inputs=[self.m, self.hg_a, self.hg_yb, self.cg_d, float(tau), self.cg_r, self.cg_z,
-                       self.cg_p, self.cg_scal])
-        s0 = self.cg_scal.numpy()
-        bb = float(s0[4])
-        it = 0
-        if bb > 0.0 and float(s0[3]) > (self.hg_cg_tol ** 2) * bb:
-            launch(rl.cg_clear_kernel, dim=1, device=dev, inputs=[self.cg_scal])
-            while it < 200:
-                self._rl_apply(self.cg_p)
-                launch(rl.cg_sp_kernel, dim=N, device=dev,
-                       inputs=[self.m, self.hg_a, self.cg_p, float(tau), self.cg_Sp, self.cg_scal])
-                launch(rl.cg_update_kernel, dim=N, device=dev,
-                       inputs=[self.hg_yb, self.cg_r, self.cg_z, self.cg_p, self.cg_Sp, self.cg_d,
-                               self.cg_scal])
-                it += 1
-                if it % 4 == 0 and float(self.cg_scal.numpy()[3]) <= (self.hg_cg_tol ** 2) * bb:
-                    break
-                launch(rl.cg_dir_kernel, dim=N, device=dev, inputs=[self.cg_z, self.cg_p, self.cg_scal])
+        if self.hg_cg_start == "zero":
+            k_start3_z = rl.cg_start3_zero_kernel if dm == 0 else rl.cg_start3_zero_2d_kernel
+            launch(k_start3_z, dim=N, device=dev,
+                   inputs=[self.m, self.cg_d3, self.hg_yb, self.cg_r, self.cg_z,
+                           self.cg_p, self.cg_scal])
+        else:
+            self._rl_apply(self.hg_yb)
+            k_start3 = rl.cg_start3_kernel if dm == 0 else rl.cg_start3_2d_kernel
+            launch(k_start3, dim=N, device=dev,
+                   inputs=[self.m, self.hg_a, self.hg_yb, self.cg_d3, float(tau), self.cg_r,
+                           self.cg_z, self.cg_p, self.cg_scal])
+        use_graph = dev.is_cuda and self.phase_timing is None
+        h, mm = self.h, self.mmask
+        k_grad = rl.rl_grad_kernel if dm == 0 else rl.rl_grad_2d_kernel
+        k_pass_a_cg = rl.rl_pass_a_cg_kernel if dm == 0 else rl.rl_pass_a_cg_2d_kernel
+        k_pass_b_sp = rl.rl_pass_b_sp_kernel if dm == 0 else rl.rl_pass_b_sp_2d_kernel
+        k_pass_b_sp_buf = rl.rl_pass_b_sp_buf_kernel if dm == 0 else rl.rl_pass_b_sp_buf_2d_kernel
+        k_update3 = rl.cg_update3_kernel if dm == 0 else rl.cg_update3_2d_kernel
+        k_update3_buf = rl.cg_update3_buf_kernel if dm == 0 else rl.cg_update3_buf_2d_kernel
+        tol2 = float(self.hg_cg_tol ** 2)
+        cg_iters = int(self.hg_cg_iters_fixed)
+
+        if use_graph:
+            n_tiles = (N + 255) // 256
+
+            def _cg_one_iter_tiled(compute_rr):
+                launch(k_grad, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.cg_p, self.rl_grp,
+                               self.rl_L, h, dm, mm, self.rl_G])
+                launch(k_pass_a_cg, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_aux, self.cg_p,
+                               self.rl_G, self.rl_L, self.mat_ids, self.rl_grp, self.cm,
+                               self.msp, h, self.hg_V0, self.hg_w0, dm, mm,
+                               self.rl_fA, self.rl_Q])
+                launch(k_pass_b_sp_buf, dim=N, device=dev,
+                       inputs=[self.nstart, self.nbr, self.rl_xw, self.m, self.rl_grp,
+                               self.rl_Q, self.rl_fA, self.cg_p, h, dm, mm,
+                               self.cg_Sp, self.cg_scal, self.rl_R4])
+                wp.launch_tiled(rl.cg_sum_tiled_kernel, dim=[n_tiles], block_dim=256, device=dev,
+                                inputs=[self.rl_R4, self.cg_scal, 1])
+                launch(k_update3_buf, dim=N, device=dev,
+                       inputs=[self.hg_yb, self.cg_r, self.cg_z, self.cg_p, self.cg_Sp,
+                               self.cg_d3, self.cg_scal, self.rl_R4])
+                wp.launch_tiled(rl.cg_sum_tiled_kernel, dim=[n_tiles], block_dim=256, device=dev,
+                                inputs=[self.rl_R4, self.cg_scal, 2])
+                launch(rl.cg_dir_kernel, dim=N, device=dev,
+                       inputs=[self.cg_z, self.cg_p, self.cg_scal])
                 launch(rl.cg_roll_kernel, dim=1, device=dev, inputs=[self.cg_scal])
+                if compute_rr and cg_iters == 0:
+                    launch(rl.cg_rr_buf_kernel, dim=N, device=dev, inputs=[self.cg_r, self.rl_R4])
+                    wp.launch_tiled(rl.cg_sum_tiled_kernel, dim=[n_tiles], block_dim=256,
+                                    device=dev, inputs=[self.rl_R4, self.cg_scal, 6])
+
+            def _cg_while_body():
+                _cg_one_iter_tiled(False)
+                _cg_one_iter_tiled(True)
+                launch(rl.cg_step_ctrl_kernel, dim=1, device=dev,
+                       inputs=[self.cg_scal, tol2, cg_iters, self.cg_ctrl])
+
+            sig = (N, self.nbr.ptr, self.nstart.ptr, self.rl_xw.ptr, self.rl_aux.ptr,
+                   self.hg_yb.ptr, self.m.ptr, self.mat_ids.ptr, self.rl_grp.ptr,
+                   self.cm.ptr, self.msp.ptr, self.rl_L.ptr, self.rl_G.ptr, self.rl_Q.ptr,
+                   self.rl_fA.ptr, self.rl_R4.ptr, self.cg_r.ptr, self.cg_z.ptr, self.cg_p.ptr,
+                   self.cg_Sp.ptr, self.cg_d3.ptr, self.cg_scal.ptr, self.cg_ctrl.ptr,
+                   tol2, cg_iters)
+            if self._cg_graph is None or self._cg_graph_sig != sig:
+                with wp.ScopedCapture(device=dev) as cap:
+                    wp.capture_while(self.cg_ctrl, _cg_while_body)
+                self._cg_graph = cap.graph
+                self._cg_graph_sig = sig
+
+            launch(rl.cg_init_ctrl_kernel, dim=1, device=dev,
+                   inputs=[self.cg_scal, float(tau), tol2, cg_iters, self.cg_ctrl])
+            wp.capture_launch(self._cg_graph)
+            it = int(self.cg_ctrl.numpy()[1])
+        else:
+            s0 = self.cg_scal.numpy()
+            bb = float(s0[4])
+            it = 0
+            run_loop = (bb > 0.0) if cg_iters > 0 else (bb > 0.0 and float(s0[3]) > tol2 * bb)
+            if run_loop:
+                launch(rl.cg_clear_kernel, dim=1, device=dev, inputs=[self.cg_scal, float(tau)])
+                tol2_bb = tol2 * bb
+                limit = cg_iters if cg_iters > 0 else 200
+                while it < limit:
+                    launch(k_grad, dim=N, device=dev,
+                           inputs=[self.nstart, self.nbr, self.rl_xw, self.cg_p, self.rl_grp,
+                                   self.rl_L, h, dm, mm, self.rl_G])
+                    launch(k_pass_a_cg, dim=N, device=dev,
+                           inputs=[self.nstart, self.nbr, self.rl_xw, self.rl_aux, self.cg_p,
+                                   self.rl_G, self.rl_L, self.mat_ids, self.rl_grp, self.cm,
+                                   self.msp, h, self.hg_V0, self.hg_w0, dm, mm,
+                                   self.rl_fA, self.rl_Q])
+                    launch(k_pass_b_sp, dim=N, device=dev,
+                           inputs=[self.nstart, self.nbr, self.rl_xw, self.m, self.rl_grp,
+                                   self.rl_Q, self.rl_fA, self.cg_p, h, dm, mm,
+                                   self.cg_Sp, self.cg_scal])
+                    launch(k_update3, dim=N, device=dev,
+                           inputs=[self.hg_yb, self.cg_r, self.cg_z, self.cg_p, self.cg_Sp,
+                                   self.cg_d3, self.cg_scal])
+                    it += 1
+                    if cg_iters > 0:
+                        if it >= cg_iters:
+                            break
+                    elif it % 2 == 0 and float(self.cg_scal.numpy()[3]) <= tol2_bb:
+                        break
+                    launch(rl.cg_dir_kernel, dim=N, device=dev,
+                           inputs=[self.cg_z, self.cg_p, self.cg_scal])
+                    launch(rl.cg_roll_kernel, dim=1, device=dev, inputs=[self.cg_scal])
+        self._rl_solve_count += 1
         self.hg_cg_iters = it
         self.hg_cg_iters_max = max(self.hg_cg_iters_max, it)
 
@@ -5596,7 +6131,7 @@ class SolidStep:
                               self.dim_mode, self.mmask, self.axi_r_min,
                               int(self.kernel_correction), self.corr_tol, self.grad_v,
                               self.lam_tol, self.lam, self.L, self.bnd_args, self.mat_ids,
-                              self.body_id, self.rdiag, self.rforce])
+                              self.body_id, self.rdiag, self.rforce, self.surf_n])
             wp.launch(self.sk.lam_grad_kernel, dim=N, device=dev,
                       inputs=[self.nstart, self.nbr, self.x, self.V, self.lam, self.L, self.h,
                               self.h_p, self.dim_mode, self.mmask, self.axi_r_min,
@@ -5770,30 +6305,38 @@ class SolidStep:
             self.bnd_args = self.bnd.args()
         ba = self.bnd_args
 
+        if self.hg_hold_constrained:
+            wp.copy(self.hg_vhold, self.v)
         if self.hg_sts and self.hg_split == "start":
-            # Hourglass.superTimeStepping.split "start": the damper over dt_prev (dt/2 at the
-            # first step) on v^n before the velocity gradient of the step; the rate form takes
-            # the gradient of v^n
-            self._mark("hourglass damper (start of step)")
-            hg_grad = self.grad_v
-            launch(sk.grad_v_kernel, dim=N, device=dev,
-                   inputs=[self.nstart, self.nbr, self.x, self.v, self.V, h, self.h_p, dm, mm, rmin,
-                           int(self.kernel_correction), self.corr_tol, self.grad_v, self.lam_tol,
-                           self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce])
-            if self.hg_same_grad:
-                self._grad_v_same(ba)
-                hg_grad = self.dsig
-            tau = self.hg_tau_prev if self.hg_tau_prev > 0.0 else 0.5 * dt_old
-            self._damper_apply(tau, hg_grad, 0.0, True)
-            if self.bnd is not None:
-                # the boundary velocity from the damped velocity
-                self.bnd.extrapolate(g, self.x, self.v, self.V, self.m, self.s, self.p, self.q_visc,
-                                     self.damage_t, self.mat_ids, self.cm, self.cm_off[3], self.gravity, rmin)
+            # Hourglass.superTimeStepping.split "start": merged Strang splitting over
+            # m = applyEvery acoustic steps (tau sums the m steps since the previous damper
+            # call, with m dt_0 / 2 at step 0); only the rate forms read hg_grad (rayleigh
+            # forms its own gradient and L, and poserr reads x and pe_F)
+            if self.step_count % self.hg_apply_every == 0:
+                self._mark("hourglass damper (start of step)")
+                hg_grad = self.grad_v
+                if not (self.hg_rayleigh or self.hg_poserr):
+                    launch(sk.grad_v_kernel, dim=N, device=dev,
+                           inputs=[self.nstart, self.nbr, self.x, self.v, self.V, h, self.h_p, dm, mm, rmin,
+                                   int(self.kernel_correction), self.corr_tol, self.grad_v, self.lam_tol,
+                                   self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce, self.surf_n])
+                    if self.hg_same_grad:
+                        self._grad_v_same(ba)
+                        hg_grad = self.dsig
+                tau = self.hg_tau_acc if self.hg_tau_acc > 0.0 else 0.5 * self.hg_apply_every * dt_old
+                self.hg_tau_acc = 0.0
+                self._damper_apply(tau, hg_grad, 0.0, True)
+                if self.bnd is not None:
+                    # the boundary velocity from the damped velocity
+                    self.bnd.extrapolate(g, self.x, self.v, self.V, self.m, self.s, self.p, self.q_visc,
+                                         self.damage_t, self.mat_ids, self.cm, self.cm_off[3], self.gravity, rmin)
+            else:
+                self.hg_cg_iters = 0
         self._mark("velocity gradient and lambda")
         launch(sk.grad_v_lam_kernel, dim=N, device=dev,
                inputs=[self.nstart, self.nbr, self.x, self.v, self.V, h, self.h_p, dm, mm, rmin,
                        int(self.kernel_correction), self.corr_tol, self.grad_v, self.lam_tol,
-                       self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce])
+                       self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce, self.surf_n])
         launch(sk.lam_grad_kernel, dim=N, device=dev,
                inputs=[self.nstart, self.nbr, self.x, self.V, self.lam, self.L, h, self.h_p, dm, mm, rmin, self.lam_grad,
                        self.mat_ids])
@@ -5899,7 +6442,7 @@ class SolidStep:
                        int(self.pst_enabled and self.pst_ale_momentum), self.hg_V0,
                        self.hg_w0, self.damping, self.a, self.de_int, self.de_visc,
                        self.av_mu_max, ba, self.hg_pow, self.hsv, self.tau_skew, self.ale_pow,
-                       self.c_now])
+                       self.c_now, self.surf_n])
 
         self._mark("timestep")
         # compute_adaptive_dt
@@ -6013,10 +6556,11 @@ class SolidStep:
             self.hg_sts_last = 1
         elif self.hg_on and self.hg_rate > 0.0:
             if self.hg_sts:
-                want = self.hg_rate * dt
+                eff_rate = self.hg_rate * (self.hg_apply_every if self.hg_split == "start" else 1)
+                want = eff_rate * dt
                 s_st = self.hg_sts_stages if self.hg_sts_stages > 0 else max(1, int(math.ceil(want / 1.6)))
                 s_st = min(s_st, 1024 if self.hg_poserr else 32)
-                cap = s_st * 1.6 / self.hg_rate
+                cap = s_st * 1.6 / eff_rate
                 dt = min(dt, cap)
                 self.hg_sts_last = s_st
                 self.hg_current_stages = s_st
@@ -6091,12 +6635,12 @@ class SolidStep:
             split = self.hg_split
             hg_grad = self.grad_v
             if split == "kick":
-                if self.hg_same_grad and not self.hg_sts_refresh:
+                if self.hg_same_grad and not self.hg_sts_refresh and not (self.hg_rayleigh or self.hg_poserr):
                     # from the velocity grad_v was formed from, as grad_v itself
                     self._grad_v_same(ba)
                     hg_grad = self.dsig
                 launch(kick_kernel, dim=N, device=dev, inputs=[0.5 * dt, self.a, self.v])
-                if self.hg_sts_refresh:
+                if self.hg_sts_refresh and not (self.hg_rayleigh or self.hg_poserr):
                     if self.bnd is not None:
                         # the boundary velocity from the kicked velocity
                         self.bnd.extrapolate(g, self.x, self.v, self.V, self.m, self.s, self.p,
@@ -6104,14 +6648,14 @@ class SolidStep:
                                              self.gravity, rmin)
                     launch(sk.grad_v_kernel, dim=N, device=dev,
                            inputs=[self.nstart, self.nbr, self.x, self.v, self.V, h, self.h_p, dm, mm, rmin, int(self.kernel_correction),
-                                   self.corr_tol, self.grad_v, self.lam_tol, self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce])
+                                   self.corr_tol, self.grad_v, self.lam_tol, self.lam, self.L, ba, self.mat_ids, self.body_id, self.rdiag, self.rforce, self.surf_n])
                     if self.hg_same_grad:
                         self._grad_v_same(ba)
                         hg_grad = self.dsig
                 self._damper_apply(dt, hg_grad, 0.5 * dt, False)
                 launch(kick_kernel, dim=N, device=dev, inputs=[0.5 * dt, self.a, self.v])
             elif split == "pre":
-                if self.hg_same_grad:
+                if self.hg_same_grad and not (self.hg_rayleigh or self.hg_poserr):
                     self._grad_v_same(ba)
                     hg_grad = self.dsig
                 tau = 0.5 * (self.hg_tau_prev + dt) if self.hg_tau_prev > 0.0 else 0.5 * dt
@@ -6120,6 +6664,7 @@ class SolidStep:
             else:
                 launch(kick_kernel, dim=N, device=dev, inputs=[dt, self.a, self.v])
             self.hg_tau_prev = dt
+            self.hg_tau_acc += dt
             launch(drift_kernel, dim=N, device=dev, inputs=[dt, self.v, self.u, self.x0, self.x])
         else:
             launch(advect_kernel, dim=N, device=dev,

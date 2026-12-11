@@ -1,0 +1,153 @@
+# A1_N120.json: A1, the graded tensile bar with N = 120 elements across the radius, with particle shifting and the fast Rayleigh damper (alpha = 4).
+# Derived from data/scenes/02-06_tensile_axi_dogbone_graded_mesh_r60.json; the keys that differ from it:
+#   Domain.particleRadius = 0.0125
+#   Hourglass.form = "rate_bounded"
+#   Hourglass.limiter = "gen_minmod"
+#   Hourglass.limiterBeta = 0.5
+#   Hourglass.superTimeStepping.count = "lattice"
+#   Hourglass.superTimeStepping.holdConstrained = true
+#   Hourglass.superTimeStepping.integrator = "explicit"
+#   Hourglass.superTimeStepping.split = "kick"
+#   ParticlesFile = "data/particles/particles_dogbone_axi_graded_r120.nc"
+#   Solver.kernelCorrection = "full"
+#   Solver.lEigTol = 0.1
+#   Solver.viscosity = 0.0
+# The particle file data/particles/particles_dogbone_axi_graded_r120.nc is not under version control; write it first, from the repository root:
+#   python3 preprocessor/make_dogbone_axi_mesh.py --rows 120 --out data/meshes/mesh_dogbone_axi_graded_r120.msh
+#   python3 preprocessor/mesh_to_particles_2d.py --mesh data/meshes/mesh_dogbone_axi_graded_r120.msh --output data/particles/particles_dogbone_axi_graded_r120.nc --headless
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/A1_tensile_bar/A1_N120.json --no-gui
+{
+  "Domain": {
+    "particleRadius": 0.0125,
+    "supportRadiusFactor": 6.0,
+    "axisymmetric": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.5,
+    "maxSteps": 400000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": "full",
+    "lEigTol": 0.1
+  },
+  "Materials": [
+    {
+      "name": "specimen",
+      "library": "stainless_steel"
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rampTime": 0.9
+  },
+  "Diffusion": {
+    "delta": 0.1
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.05,
+    "aleMomentum": true,
+    "aleHistory": true,
+    "surfaceShift": "tangential",
+    "gripHold": 3.0,
+    "initialRelaxation": 3000
+  },
+  "Hourglass": {
+    "alpha": 4.0,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit",
+      "holdConstrained": true
+    }
+  },
+  "Output": {
+    "netcdf": true,
+    "relaxationNetcdf": true,
+    "constraints": true,
+    "constraintsInterval": 1,
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "interval": 20,
+    "colorField": "damage",
+    "cameraMode": "front"
+  },
+  "ParticlesFile": "data/particles/particles_dogbone_axi_graded_r120.nc",
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "specimen",
+      "color": [
+        200,
+        120,
+        60
+      ]
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "left",
+      "region": [
+        [
+          -20,
+          0,
+          -1.0
+        ],
+        [
+          -10,
+          20,
+          1.0
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        -10.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "right",
+      "region": [
+        [
+          10.0,
+          0.0,
+          -1.0
+        ],
+        [
+          20,
+          20.0,
+          1.0
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        10.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

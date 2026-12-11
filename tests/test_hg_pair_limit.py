@@ -58,7 +58,8 @@ def _launch(s, nstart, nbr, x, y, V, sub, out):
     wp.launch(s.sk.hg_accel_kernel, dim=s.num_particles, device=s.device,
               inputs=[nstart, nbr, x, y, V, s.m, s.zero_grad, s.damage, s.mat_ids, s.body_id,
                       s.cm, s.msp, s.temp, s.h, s.h_p, s.hg_V0, s.hg_w0, s.dim_mode, s.mmask,
-                      s.axi_r_min, int(s.axi_conservative_x), int(s.axi_conservative_r), sub, out])
+                      s.axi_r_min, int(s.axi_conservative_x), int(s.axi_conservative_r), sub,
+                      s.hg_star_rate, s.hg_lim_beta, 0.0, out])
 
 
 class TestHgPairLimit(unittest.TestCase):

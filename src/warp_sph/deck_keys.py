@@ -362,11 +362,15 @@ KEYS = [
     _k("Hourglass.alpha", ALL, default="0", meaning="amplitude of the rate damper, for every "
        "material without its own hourglassAlpha; the damper acts within a material only",
        attr="hourglass_alpha", check=0.0),
-    _k("Hourglass.form", SOLID, _one_of("rate", "gnogA", "rayleigh", "mm_viscous", "epj_viscous"),
-       "Hourglass.form must be 'rate', 'rayleigh', 'gnogA', 'mm_viscous' or 'epj_viscous'",
-       default='"rate"', meaning='"rate", the rate damper, "rayleigh", the damper derived from the '
+    _k("Hourglass.form", SOLID, _one_of("rate", "rate_gated", "rate_bounded", "gnogA", "rayleigh", "mm_viscous", "epj_viscous"),
+       "Hourglass.form must be 'rate', 'rate_gated', 'rate_bounded', 'rayleigh', 'gnogA', 'mm_viscous' or 'epj_viscous'",
+       default='"rate"', meaning='"rate", the rate damper; "rate_gated", the rate damper with a pair '
+       'passed only while its non-affine and its full normal velocity have one sign; "rate_bounded", the gen_minmod '
+       'bounded sign-definite rate damper with local star-rate limiter, the fast Rayleigh damper of the CPC article, '
+       'which needs superTimeStepping.mode "subcycle" (reports/hourglass_fast_sign_definite_2026-12-08.md); '
+       '"rayleigh", the damper derived from the '
        'dissipation function R = 1/4 sum K_ij delta_ij^2 (f = -dR/dv, so that it never adds '
-       'energy; src/warp_sph/hg_rayleigh.py), or "gnogA", the accumulated penalty '
+       'energy; src/warp_sph/hg_rayleigh.py); or "gnogA", the accumulated penalty '
        'acceleration of Zhang et al. (2026, SPH-GNOG-A), rotated each step by the average rotation '
        'of all particles, in place of the damper; "rayleigh" needs superTimeStepping.mode '
        '"subcycle" and is refused with a per-particle smoothing length, boundary particles and a '
@@ -380,6 +384,18 @@ KEYS = [
        'axisymmetry, with symmetry planes and with boundary particles behind a mesh body '
        '(CODE_DESCRIPTION 6.9, plans/PLAN_rpic_vs_full_2026-10-29.md, step 4)',
        attr="hourglass_form", check="rate"),
+    _k("Hourglass.limiterBeta", SOLID,
+       lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= float(v) <= 1.0,
+       "Hourglass.limiterBeta must be in [0, 1]", default="0.5",
+       meaning='overshoot parameter beta in [0, 1] for Hourglass.form "rate_bounded" '
+               '(beta=0 recovers minmod; upper bound C = 1 + beta)',
+       attr="hourglass_limiter_beta", check=0.5),
+    _k("Hourglass.limiter", SOLID, _one_of("gen_minmod"),
+       "Hourglass.limiter must be 'gen_minmod'; the van Albada limiters were removed on 2026-12-09 "
+       "(reports/hourglass_fast_sign_definite_2026-12-08.md)", default='"gen_minmod"',
+       meaning='the limiter of Hourglass.form "rate_bounded": "gen_minmod", the asymmetric '
+               'generalized minmod with the overshoot Hourglass.limiterBeta, the only one implemented',
+       attr=None),
     _k("Hourglass.xiG", SOLID, default="2",
        meaning='the coefficient xi_G of the penalty of Hourglass.form "gnogA" (Zhang et al. 2026)',
        attr="hourglass_xi_g", check=2.0),
@@ -404,14 +420,34 @@ KEYS = [
                'being formed from the undamped velocity; "start", at the start of the step over '
                'dt_prev, before the velocity gradient, the Strang splitting with the halves of '
                'consecutive steps merged (the hourglass article, Section 4.6)'),
+    _k("Hourglass.superTimeStepping.applyEvery", SOLID,
+       lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
+       "Hourglass.superTimeStepping.applyEvery must be an integer of at least 1", default="1",
+       meaning='with split "start": acoustic steps per merged Strang damper step (tau sums dt '
+               'over the m steps since the previous damper call, with m dt_0 / 2 at step 0)'),
     _k("Hourglass.superTimeStepping.integrator", SOLID, _one_of("explicit", "implicit"),
        "Hourglass.superTimeStepping.integrator must be 'explicit' or 'implicit'",
        default='"explicit"',
        meaning='"explicit", forward Euler sub-steps; "implicit", one backward Euler step solved by '
                'preconditioned conjugate gradients, for Hourglass.form "rayleigh" only (ignored '
                'for the other forms), unconditionally stable and dissipative'),
+    _k("Hourglass.superTimeStepping.holdConstrained", SOLID, lambda v: isinstance(v, bool),
+       "Hourglass.superTimeStepping.holdConstrained must be true or false", default="false",
+       meaning='true: the sub-stepped damper sees the components a displacement constraint '
+               'prescribes at their velocity at the start of the step (the prescribed one, without '
+               'the half kick of split "kick"), gives them no acceleration, returns them unchanged, '
+               'and books the work of a moving constraint through the damper into HE and the '
+               'constraint work; false: the damper moves the constrained particles until the '
+               'constraint resets them at the end of the step'),
     _k("Hourglass.superTimeStepping.cgTol", SOLID, default="1e-5",
        meaning='relative residual of the conjugate-gradient solve of the implicit integrator'),
+    _k("Hourglass.superTimeStepping.cgStart", SOLID, _one_of("v", "zero"),
+       "Hourglass.superTimeStepping.cgStart must be 'v' or 'zero'", default='"v"',
+       meaning='initial iterate of the implicit CG solve: "v" (current velocity) or "zero" (0)'),
+    _k("Hourglass.superTimeStepping.cgIters", SOLID, default="0",
+       meaning='fixed CG iteration count when positive (no convergence test); 0 runs to cgTol'),
+    _k("Hourglass.superTimeStepping.precondEvery", SOLID, default="1",
+       meaning='steps between recomputing the 3x3 block-Jacobi preconditioner (recomputed early if tau changes by > 10%)'),
     _k("Hourglass.superTimeStepping.count", SOLID, _one_of("lattice", "measured"),
        "Hourglass.superTimeStepping.count must be 'lattice' or 'measured'", default='"lattice"',
        meaning='"lattice": the sub-step count from the fixed lattice rate alpha (c_p/h) S, times '
@@ -461,6 +497,22 @@ KEYS = [
                "or Monaghan's artificial viscosity to hold the bodies apart "
                "(CODE_DESCRIPTION 6.8)",
        attr="contact_gate_kinematics", check=False),
+    _k("Contact.tangential", SOLID, _one_of("kept", "dropped"),
+       "Contact.tangential must be 'kept' or 'dropped'", default='"kept"',
+       meaning="with Contact.bodies \"frictionless\": 'kept', a pushing pair force of two bodies "
+               "is kept whole, its tangential part (the shear stress of both bodies) included; "
+               "'dropped', it is projected onto the pair line, f <- (f . r_hat) r_hat, so that "
+               "the contact transmits no shear (CODE_DESCRIPTION 6.8)",
+       attr="contact_tangential", check="kept"),
+    _k("Contact.riemannNormal", SOLID, _one_of("pairline", "interface"),
+       "Contact.riemannNormal must be 'pairLine' or 'interface'", default='"pairLine"',
+       meaning="with Contact.bodies \"frictionless\" and Solver.riemannSolver: 'pairLine', the "
+               "Riemann interface pressure uses (v_j - v_i) . r_hat along each pair line; "
+               "'interface', on cross-body pairs it uses (v_j - v_i) . n_ij along the "
+               "antisymmetric interface normal n_ij = normalize(n_i - n_j) from each particle's "
+               "own-body inward surface normal n_i, so tangential sliding produces no Riemann "
+               "dissipation (CODE_DESCRIPTION 6.8)",
+       attr="contact_riemann_normal", check="pairline"),
     _k("Contact.penalty", SOLID, default="false",
        meaning="with Contact.bodies \"frictionless\": replace the cross-body stress/Riemann pair "
                "force with a symmetric reduced-mass normal spring-dashpot penalty force on "
@@ -508,6 +560,13 @@ KEYS = [
        meaning="write the global metrics <scene>_metrics.csv: the energy stores, the parts of IE, "
                "the linear and the angular momentum (metrics_log.py)"),
     _k("Output.metricsInterval", ALL, default="100", meaning="steps between its rows"),
+    _k("Output.probes", ALL, default="[]",
+       meaning="point probes written to <scene>_probes.csv: per probe the mass-weighted mean position "
+               "and velocity of the particles it selects (probe_log.py)"),
+    _k("Output.probes[].name", ALL, default="probe_<k>", meaning="column prefix of the probe"),
+    _k("Output.probes[].region", ALL, default="required",
+       meaning="[[lower], [upper]]: particles selected once, against their initial positions"),
+    _k("Output.probesInterval", ALL, default="5", meaning="steps between the rows of the probe file"),
     _k("Output.colorField", ALL, meaning="accepted and ignored (the viewer has its own options)"),
     _k("Output.cameraMode", ALL, meaning="accepted and ignored"),
     _k("Output.invisibleObjects", ALL, meaning="accepted and ignored"),
@@ -742,14 +801,22 @@ KEYS = [
           "l of the Gaussian random field's correlation exp(-r^2 / 2 l^2), in deck lengths"),
          ("seed", "0", "seed of the field"))] + [
     _k("Materials[].damage.model", ALL,
-       _one_of("none", "johnson_cook", "hjc", "cocks_ashby", "gradykipp", "grady_kipp", "threshold", "spall", "orthotropic"),
-       "the damage model is 'none', 'johnson_cook', 'hjc', 'cocks_ashby', 'threshold', 'spall' or 'orthotropic'",
-       default='"none"', meaning='"none", "johnson_cook", "hjc", "cocks_ashby", "threshold" or "orthotropic"'),
+       _one_of("none", "johnson_cook", "hjc", "cocks_ashby", "gradykipp", "grady_kipp", "threshold", "spall", "orthotropic",
+               "cockcroft_latham"),
+       "the damage model is 'none', 'johnson_cook', 'hjc', 'cocks_ashby', 'threshold', 'spall', 'orthotropic' "
+       "or 'cockcroft_latham'",
+       default='"none"', meaning='"none", "johnson_cook", "hjc", "cocks_ashby", "threshold", "orthotropic" or '
+                                 '"cockcroft_latham"'),
 ] + [_k(f"Materials[].damage.{k}", ALL, meaning=m)
      for k, m in (("D1", "D1 (Johnson-Cook, HJC)"), ("D2", "D2"), ("D3", "Johnson-Cook D3"),
                   ("D4", "Johnson-Cook D4"), ("D5", "Johnson-Cook D5"),
                   ("EFMIN", "floor on the strain to failure"),
-                  ("failureDisplacement", "Johnson-Cook or orthotropic u_f of regularised softening"),
+                  ("failureDisplacement", "Johnson-Cook, Cockcroft-Latham or orthotropic u_f of regularised "
+                                          "softening; for Cockcroft-Latham the default 0 sets D = 1 at "
+                                          "initiation"),
+                  ("criticalWork", "Cockcroft-Latham W_cr, the critical plastic work per unit volume "
+                                   "(stress unit of the deck): the particle fails once "
+                                   "W = sum of max(sigma_1, 0) d eps_p reaches it; required, positive"),
                   ("c1", "Cocks-Ashby c1"), ("c2", "Cocks-Ashby c2"), ("c4", "Cocks-Ashby c4"),
                   ("c5", "Cocks-Ashby c5"), ("a1", "Cocks-Ashby a1 of D = tanh(a1 f)"),
                   ("fn0", "Chu-Needleman f_n0"), ("sigma_hM", "Chu-Needleman mean"),
@@ -758,7 +825,7 @@ KEYS = [
                         "Johnson-Cook rate term, m = 1/C + ln(max(1, rate / eps0_dot))"),
                   ("f_max", "largest porosity"),
                   ("rateMode", "Cocks-Ashby driving rate"),
-                  ("spallPressure", "Cocks-Ashby and Johnson-Cook: D = 1 when -p exceeds it"),
+                  ("spallPressure", "Cocks-Ashby, Johnson-Cook and Cockcroft-Latham: D = 1 when -p exceeds it"),
                   ("XT", "longitudinal tensile strength (orthotropic)"),
                   ("XC", "longitudinal compressive strength (orthotropic)"),
                   ("YT", "transverse in-plane tensile strength (orthotropic)"),

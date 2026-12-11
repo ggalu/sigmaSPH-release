@@ -176,6 +176,7 @@ ENTRY = {
     "udamage_johnson_cook": [("damage", 1)], "udamage_hjc": [("damage", 2), ("damage", 3)],
     "dev_transmitted": [("damage", 2), ("damage", 3)], "udamage_cocks_ashby": [("damage", 4)],
     "udamage_threshold": [("damage", 5)], "udamage_orthotropic": [("damage", 6)],
+    "udamage_cockcroft_latham": [("damage", 7)],
 }
 
 

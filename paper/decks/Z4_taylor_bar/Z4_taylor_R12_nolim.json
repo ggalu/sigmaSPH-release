@@ -1,0 +1,166 @@
+# Z4_taylor_R12_nolim.json: Z4, the Taylor bar at R/dp = 12, with the fast Rayleigh damper, without the limiter of the Riemann solver.
+# Derived from data/scenes/Zhang_verification_04_round_taylor_bar.json; the keys that differ from it:
+#   Hourglass.form = "rate_bounded"
+#   Hourglass.limiter = "gen_minmod"
+#   Hourglass.limiterBeta = 0.5
+#   Hourglass.superTimeStepping.count = "lattice"
+#   Hourglass.superTimeStepping.integrator = "explicit"
+#   Hourglass.superTimeStepping.mode = "subcycle"
+#   Hourglass.superTimeStepping.split = "kick"
+#   Materials[aluminum_taylor].riemannLimiter = false
+#   Output.restart = true
+#   Output.restartEvery = 5
+#   SolidBlocks[0].shape.center = [0.0, 0.0, 0.011892916666666668]
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/Z4_taylor_bar/Z4_taylor_R12_nolim.json --no-gui
+{
+  "Domain": {
+    "start": [
+      -0.015,
+      -0.015,
+      -0.006
+    ],
+    "end": [
+      0.015,
+      0.015,
+      0.028
+    ],
+    "particleRadius": 0.00016291666666666668,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": false,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.15,
+    "duration": 6e-05,
+    "maxSteps": 500000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "riemannSolver": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+  "Materials": [
+    {
+      "name": "aluminum_taylor",
+      "density0": 2700.0,
+      "riemannLimiter": false,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 78200000000.0,
+        "poissonRatio": 0.3,
+        "plasticity": {
+          "model": "linear",
+          "yieldStress": 290000000.0,
+          "hardeningModulus": 0.0
+        }
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rampTime": 0.0
+  },
+  "Diffusion": {
+    "delta": 0.05
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.005,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 0.25,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit"
+    }
+  },
+  "MeshBodies": [
+    {
+      "name": "rigid_wall",
+      "type": "static",
+      "geometry": {
+        "primitive": "box",
+        "min": [
+          -0.02,
+          -0.02,
+          -0.005
+        ],
+        "max": [
+          0.02,
+          0.02,
+          0.0
+        ]
+      },
+      "friction": 0.0
+    }
+  ],
+  "SolidBlocks": [
+    {
+      "material": "aluminum_taylor",
+      "objectId": 0,
+      "start": [
+        -0.004072916666666667,
+        -0.004072916666666667,
+        0.00016291666666666668
+      ],
+      "end": [
+        0.004072916666666667,
+        0.004072916666666667,
+        0.023622916666666667
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        -373.0
+      ],
+      "shape": {
+        "type": "cylinder",
+        "axis": "z",
+        "radius": 0.00391,
+        "center": [
+          0.0,
+          0.0,
+          0.011892916666666668
+        ]
+      },
+      "color": [
+        180,
+        180,
+        195
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 3e-06,
+    "metrics": true,
+    "metricsInterval": 50,
+    "constraints": false,
+    "restart": true,
+    "restartEvery": 5
+  }
+}

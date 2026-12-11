@@ -22,6 +22,7 @@ DMG_GK = wp.constant(3)
 DMG_CA = wp.constant(4)
 DMG_THRESHOLD = wp.constant(5)
 DMG_ORTHOTROPIC = wp.constant(6)
+DMG_CL = wp.constant(7)
 
 # EOS kinds
 EOS_LINEAR = wp.constant(0)
@@ -190,6 +191,11 @@ JCD_UF = _ix("damage", 1, "UF")
 JCD_EPS0 = _ix("damage", 1, "EPS0")
 # optional spall strength: D = 1 once -p exceeds it, as in the threshold damage (0 = off)
 JCD_SPALL = _ix("damage", 1, "SPALL")
+
+# Cockcroft-Latham damage
+CLD_WCR = _ix("damage", 7, "WCR")
+CLD_UF = _ix("damage", 7, "UF")
+CLD_SPALL = _ix("damage", 7, "SPALL")
 
 # HJC and Grady-Kipp damage (one slice)
 HJD_D1 = _ix("damage", 2, "D1")

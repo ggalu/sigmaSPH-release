@@ -432,6 +432,10 @@ class WarpSPHSolver(ss.SolidStep):
         if metrics and out.get("metrics", True):
             every_m = int(metrics_every or out.get("metricsInterval") or 100)
             self.enable_metrics(f"{stem}_metrics.csv", every_m)
+        if out.get("probes"):
+            from .probe_log import ProbeLog
+            self._probes = ProbeLog(self, f"{stem}_probes.csv", out["probes"],
+                                    int(out.get("probesInterval") or 5))
         if not netcdf or not out.get("netcdf", False):
             return None
         every = int(out.get("interval") or 1) * int(cfg.get("Time", {}).get("stepsPerRenderUpdate") or 1)
@@ -493,6 +497,9 @@ class WarpSPHSolver(ss.SolidStep):
         if getattr(self, "_metrics", None) is not None:
             self._metrics.close()
             self._metrics = None
+        if getattr(self, "_probes", None) is not None:
+            self._probes.close()
+            self._probes = None
         if getattr(self, "_nc", None) is not None:
             self._write_trajectory_frame()
             self._nc.close()
@@ -518,6 +525,9 @@ class WarpSPHSolver(ss.SolidStep):
         log = getattr(self, "_metrics", None)
         if log is not None and log.last_step < 0:
             log.row()       # the state the run starts from, after the relaxation
+        probes = getattr(self, "_probes", None)
+        if probes is not None and probes.last_step < 0:
+            probes.row()
         if getattr(self, "_nc", None) is not None and self._frame_due():
             self._write_trajectory_frame()
         self._advance()
@@ -526,6 +536,8 @@ class WarpSPHSolver(ss.SolidStep):
                 self.blast.write_snapshot()
         if log is not None and self.step_count % log.every == 0:
             log.row()
+        if probes is not None and self.step_count % probes.every == 0:
+            probes.row()
 
     def get_constraint_data(self) -> List[Dict[str, Any]]:
         """Return the latest force and displacement for each constraint."""

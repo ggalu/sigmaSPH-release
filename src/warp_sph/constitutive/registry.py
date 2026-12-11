@@ -240,6 +240,16 @@ MODELS = (
           constants=("ORTHO_DMG_ON", "XT", "XC", "YT", "YC", "ZT", "S12", "S23", "S31", "GF_XT",
                      "GF_XC", "GF_YT", "GF_YC", "GF_ZT", "GF_S12", "GF_S23", "GF_S31",
                      "ORTHO_CRIT")),
+    # Cockcroft-Latham: the plastic work of the largest tensile principal stress, W, against the
+    # critical work WCR; UF the failure displacement of the softening (0: D = 1 at initiation).
+    # Neither W nor D is transported by the shifting: the centred advection turned the jump of D
+    # at a failed particle into partial damage of its neighbours and drove W to 2400 W_cr near the
+    # hole of deck 30-00 (2026-12-10, plans/PLAN_cockcroft_latham_2026-12-10.md, section 9)
+    Model("damage", 7, "cockcroft_latham", shows=("damage",),
+          history=(Entry("cl_work", transport=SAME_MATERIAL, clamp=(0.0, None),
+                         output="cl_work"),),
+          transports=(),
+          constants=("WCR", "UF", "SPALL")),
 )
 
 REGISTRY = {(m.kind, m.ident): m for m in MODELS}

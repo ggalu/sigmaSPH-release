@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Write the deck of example E5 of the CPC article: shot 4-1291 of Piekutowski (1996), a 9.53 mm
+Write the deck of application A2 of the CPC article: shot 4-1291 of Piekutowski (1996), a 9.53 mm
 2017-T4 aluminium sphere at 6.71 km/s on a 1.549 mm 6061-T6 aluminium sheet (t/D = 0.163), as a
 3D quarter model, at a given number of particle layers through the sheet.
 
@@ -42,7 +42,7 @@ hourglass damper, no velocity-gradient correction). The repository's first prefe
 correction (full, with its consistent force) is not used here, because it was not tested on a
 fragmenting impact; the deck header says so.
 
-Usage: python preprocessor/make_piekutowski_deck.py --layers 8 --out data/scenes/27-00_hvi_3d_quarter_piekutowski_4-1291.json
+Usage: python preprocessor/make_piekutowski_deck.py --layers 8 --spall --out data/scenes/27-02_hvi_3d_quarter_piekutowski_4-1291_spall.json
 """
 import argparse
 import json
@@ -72,7 +72,7 @@ def deck(layers, spall=False):
         "# ==============================================================================\n"
         f"# Piekutowski (1996) shot 4-1291, 3D quarter model, {layers} particle layers through the sheet\n"
         "# ==============================================================================\n"
-        "# Example E5 of the CPC article. Written by preprocessor/make_piekutowski_deck.py, whose\n"
+        "# Application A2 of the CPC article. Written by preprocessor/make_piekutowski_deck.py, whose\n"
         "# docstring gives the sources, the materials and the differences from the experiment.\n"
         f"#   Sphere: 2017-T4, diameter {D_SPHERE} mm, {V0:.0f} m/s along +x.\n"
         f"#   Sheet: 6061-T6, {T_SHEET:.4f} mm thick, front face at x = 0, quarter disc of radius {R_SHEET} mm.\n"

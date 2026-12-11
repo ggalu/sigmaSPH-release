@@ -1,0 +1,119 @@
+# ==============================================================================
+# Zhang et al. (2025) §5.2, Figs. 6-7: 3D bending column
+# ==============================================================================
+# 3D rubber-like column (L = W = 1.0 m, H = 6.0 m) clamped at z <= 0 m, with
+# initial velocity v0 = 10 * (sqrt(3)/2, 1/2, 0) m/s on the free column (z > 0).
+# Discretisation: L/dp = 12 (dp = 1/12 m, particleRadius = 1/24 m).
+# Material: linear elastic, rho0 = 1100 kg/m^3, E = 1.7e7 Pa, nu = 0.45.
+# Units: SI (m, kg, s, Pa).
+# Stabilisers & corrections:
+#   - Solver.riemannSolver: true
+#   - Solver.kernelCorrection: true, lEigTol: 0.05, fullForce: true
+#   - Hourglass.alpha: 1.0 (rate damper)
+#   - Shifting: Colle, maMode "fixed", maFixed 0.05, maxShift 0.009
+#   - Domain.supportRadiusFactor: 6.0 (h = 3 dx0), Time.CFL: 0.15
+# ==============================================================================
+{
+  "Domain": {
+    "start": [-2.0, -2.0, -0.5],
+    "end": [5.5, 4.0, 6.5],
+    "particleRadius": 0.041666666666666664,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": false,
+    "boundary": "open"
+  },
+
+  "Time": {
+    "CFL": 0.15,
+    "duration": 1.5,
+    "maxSteps": 500000,
+    "stepsPerRenderUpdate": 50
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "riemannSolver": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+
+  "Materials": [
+    {
+      "name": "column_rubber",
+      "density0": 1100.0,
+      "riemannLimiter": true,
+      "eos": { "type": "linear" },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 1.7e7,
+        "poissonRatio": 0.45
+      }
+    }
+  ],
+
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0],
+    "rampTime": 0.0
+  },
+
+  "Diffusion": {
+    "delta": 0.0
+  },
+
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.009,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+
+  "Hourglass": {
+    "alpha": 0.5
+  },
+
+  "Constraints": [
+    {
+      "name": "base_clamp",
+      "region": [[-0.1, -0.1, -0.3], [1.1, 1.1, 0.0]],
+      "components": "xyz",
+      "displacement": [0.0, 0.0, 0.0]
+    }
+  ],
+
+  "SolidBlocks": [
+    {
+      "material": "column_rubber",
+      "objectId": 0,
+      "body": 0,
+      "start": [0.041666666666666664, 0.041666666666666664, -0.20833333333333334],
+      "end": [1.0, 1.0, 0.0],
+      "velocity": [0.0, 0.0, 0.0],
+      "color": [120, 120, 120]
+    },
+    {
+      "material": "column_rubber",
+      "objectId": 1,
+      "body": 0,
+      "start": [0.041666666666666664, 0.041666666666666664, 0.041666666666666664],
+      "end": [1.0, 1.0, 6.0],
+      "velocity": [8.660254037844387, 5.0, 0.0],
+      "color": [70, 130, 180]
+    }
+  ],
+
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.02,
+    "metrics": true,
+    "metricsInterval": 100,
+    "constraints": false
+  }
+}

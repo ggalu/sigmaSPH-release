@@ -84,7 +84,7 @@ from warp_sph.materials import DAMAGE_JOHNSON_COOK  # noqa: E402
 E, NU, RHO = 1.0e7, 0.3, 1000.0
 
 
-def _impact(bodies, t_end=20.0e-3, every=2.0e-3):
+def _impact(bodies, t_end=20.0e-3, every=2.0e-3, riemann_solver=False, riemann_normal="pairline"):
     """Samples (t, mean v_x of the left and right block over v0, gap over h) and the relative
     change of total momentum at the end."""
     dx0, L, W, v0 = 0.005, 0.2, 0.06, 1.0
@@ -97,6 +97,8 @@ def _impact(bodies, t_end=20.0e-3, every=2.0e-3):
     vel[~right, 0] = v0
     sd.velocities = vel
     sd.contact_bodies = bodies
+    sd.riemann_solver = riemann_solver
+    sd.contact_riemann_normal = riemann_normal
     s = WarpSPHSolver(sd)
     assert s.resort_every == 0
     m = sd.masses.astype(np.float64)
@@ -190,6 +192,16 @@ class TestContactGate(unittest.TestCase):
         self.assertLess(abs(ratios[7]), 0.02)
         self.assertLess(ratios[3], ratios[1])
         self.assertLess(ratios[5], ratios[3])
+
+    def test_riemann_interface_normal(self):
+        rn, dp_rn = _impact("frictionless", riemann_solver=True, riemann_normal="interface")
+        late = rn[:, 0] > 5.0e-3
+        self.assertLess(rn[late, 1].max() - rn[late, 1].min(), 0.02)
+        self.assertLess(abs(rn[late, 1]).max(), 0.15)
+        self.assertGreater(rn[late, 2].min(), 0.90)
+        self.assertGreater(rn[-1, 3], 1.2)
+        self.assertTrue(np.all(np.diff(rn[late, 3]) > 0.0))
+        self.assertLess(dp_rn, 1.0e-4)
 
 
 if __name__ == "__main__":

@@ -108,7 +108,7 @@ def _damper(s, grad):
               inputs=[s.nstart, s.nbr, s.x, s.v, s.V, s.m, grad, s.damage, s.mat_ids,
                       s.body_id, s.cm, s.msp, s.temp, s.h, s.h_p, s.hg_V0, s.hg_w0, s.dim_mode, s.mmask,
                       s.axi_r_min, int(s.axi_conservative_x), int(s.axi_conservative_r), sub,
-                      s.hg_a])
+                      s.hg_star_rate, s.hg_lim_beta, 0.0, s.hg_a])
     return s.hg_a.numpy().astype(np.float64)
 
 

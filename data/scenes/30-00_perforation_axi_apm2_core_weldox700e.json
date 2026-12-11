@@ -1,0 +1,532 @@
+# ==============================================================================
+# APM2 hard core into 2 x 6 mm weldox700e plates in contact, axisymmetric, 800 m/s
+# ==============================================================================
+# After Borvik, Dey and Clausen (2009), Int. J. Impact Eng. 36, 948-964:
+# the core-only series of their Fig. 11. Written by
+#   python3 preprocessor/make_borvik2009_apm2_core_deck.py --target weldox700e --velocity 800 --dx0 0.05
+# whose docstring gives the sources of every constant and the known differences from the
+# paper's model. Units mm, GPa, ms, kg.
+#
+# The core: 27.6 mm long, 6.1 mm diameter, tangent ogive of calibre-radius-head 3 (10.12 mm
+# nose), and a 45 degree rear chamfer of 2.219 mm, sized so that the continuous body has the
+# paper's 5.0 g (a plain cylinder with this nose has 5.28 g; the chamfer is an assumption).
+# No fracture in the core (paper, Section 5.2.2). The sabot is left out.
+# The plates: two bodies of 6 mm, discs of 60 mm radius clamped at the rim, as in the
+# paper's model; modified Johnson-Cook with the solver's rate term 1 + C ln(rate*), and the
+# Cockcroft-Latham criterion with W_cr = 1.486 GPa (Table 7), failing a particle at once.
+# Reference: the paper's ballistic limit of the full APM2 bullet is 675 m/s (Table 6); the
+# core alone lowered it by 3-5% (Section 4.2); the core-only test points are in Fig. 11.
+#
+# Numerics: kernelCorrection true with lEigTol 0.05 and the bare force (fullForce is refused
+# in axisymmetry); the Riemann solver with the limiter, which the contact gate needs; three
+# frictionless bodies with the kinematic gate; the bounded rate hourglass damper with the
+# generalized minmod limiter at alpha 0.25 (the value of the CPC article's Taylor bar), split
+# "kick" with the clamp held; shifting, delta-SPH diffusion within each material, erosion cap.
+{
+  "Domain": {
+    "start": [
+      -42.675,
+      0.0,
+      -1.0
+    ],
+    "end": [
+      102.0,
+      75.0,
+      1.0
+    ],
+    "particleRadius": 0.025,
+    "supportRadiusFactor": 6.0,
+    "axisymmetric": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.3,
+    "duration": 0.1,
+    "maxSteps": 2000000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Erosion": {
+    "mode": "cap",
+    "minVolumeRatio": 0.3,
+    "maxVolumeRatio": 5.0
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "viscosity": 0.0,
+    "allowNegativePressure": true,
+    "dampingCoefficient": 0.0,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "riemannSolver": true,
+    "bulkViscosity": {
+      "quadratic": 0.0,
+      "lengthScale": "dx0"
+    },
+    "artificialViscosity": {
+      "alpha": 0.0,
+      "beta": 0.0
+    }
+  },
+  "Contact": {
+    "bodies": "frictionless",
+    "gateKinematics": true,
+    "tangential": "dropped",
+    "riemannNormal": "interface"
+  },
+  "Materials": [
+    {
+      "name": "apm2_core",
+      "density0": 7.85e-06,
+      "specificHeat": 452.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 210.0,
+        "poissonRatio": 0.33,
+        "plasticity": {
+          "model": "johnson_cook",
+          "eps0_dot": 5e-07,
+          "T0": 293.0,
+          "Tm": 1800.0,
+          "m": 1.0,
+          "A": 1.2,
+          "B": 50.0,
+          "n": 1.0,
+          "C": 0.0
+        }
+      },
+      "meltCutoff": true,
+      "riemannLimiter": true
+    },
+    {
+      "name": "weldox700e",
+      "density0": 7.85e-06,
+      "specificHeat": 452.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 210.0,
+        "poissonRatio": 0.33,
+        "plasticity": {
+          "model": "johnson_cook",
+          "eps0_dot": 5e-07,
+          "T0": 293.0,
+          "Tm": 1800.0,
+          "m": 1.0,
+          "A": 0.819,
+          "B": 0.308,
+          "n": 0.64,
+          "C": 0.0098
+        }
+      },
+      "meltCutoff": true,
+      "riemannLimiter": true,
+      "damage": {
+        "model": "cockcroft_latham",
+        "criticalWork": 1.486
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Diffusion": {
+    "delta": 0.1,
+    "pairs": "sameMaterial"
+  },
+  "Shifting": {
+    "enabled": true,
+    "aleEnergyConservative": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "R": 0.2,
+    "n": 4,
+    "maxShift": 0.005,
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 0.25,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit",
+      "holdConstrained": true
+    }
+  },
+  "Output": {
+    "netcdf": true,
+    "restart": false,
+    "txt": false,
+    "ply": false,
+    "obj": false,
+    "frame": false,
+    "timeInterval": 0.001,
+    "colorField": "damage",
+    "constraints": true,
+    "constraintsInterval": 20
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "body": 0,
+      "material": "apm2_core",
+      "start": [
+        -27.65,
+        0.025,
+        0.0
+      ],
+      "end": [
+        -0.074,
+        3.051,
+        0.001
+      ],
+      "velocity": [
+        800.0,
+        0.0,
+        0.0
+      ],
+      "density": 7.85e-06,
+      "shape": {
+        "type": "polygon_axi",
+        "axis": "x",
+        "vertices": [
+          [
+            -27.675,
+            0.0
+          ],
+          [
+            -27.675,
+            0.831193
+          ],
+          [
+            -25.456193,
+            3.05
+          ],
+          [
+            -10.190706,
+            3.05
+          ],
+          [
+            -10.022111,
+            3.049223
+          ],
+          [
+            -9.853515,
+            3.046893
+          ],
+          [
+            -9.68492,
+            3.043009
+          ],
+          [
+            -9.516325,
+            3.03757
+          ],
+          [
+            -9.34773,
+            3.030574
+          ],
+          [
+            -9.179135,
+            3.02202
+          ],
+          [
+            -9.01054,
+            3.011906
+          ],
+          [
+            -8.841945,
+            3.000229
+          ],
+          [
+            -8.67335,
+            2.986985
+          ],
+          [
+            -8.504755,
+            2.972172
+          ],
+          [
+            -8.33616,
+            2.955786
+          ],
+          [
+            -8.167564,
+            2.937823
+          ],
+          [
+            -7.998969,
+            2.918277
+          ],
+          [
+            -7.830374,
+            2.897144
+          ],
+          [
+            -7.661779,
+            2.874418
+          ],
+          [
+            -7.493184,
+            2.850093
+          ],
+          [
+            -7.324589,
+            2.824163
+          ],
+          [
+            -7.155994,
+            2.796621
+          ],
+          [
+            -6.987399,
+            2.767459
+          ],
+          [
+            -6.818804,
+            2.736669
+          ],
+          [
+            -6.650209,
+            2.704244
+          ],
+          [
+            -6.481614,
+            2.670174
+          ],
+          [
+            -6.313018,
+            2.63445
+          ],
+          [
+            -6.144423,
+            2.597061
+          ],
+          [
+            -5.975828,
+            2.557998
+          ],
+          [
+            -5.807233,
+            2.51725
+          ],
+          [
+            -5.638638,
+            2.474804
+          ],
+          [
+            -5.470043,
+            2.430649
+          ],
+          [
+            -5.301448,
+            2.384771
+          ],
+          [
+            -5.132853,
+            2.337158
+          ],
+          [
+            -4.964258,
+            2.287795
+          ],
+          [
+            -4.795663,
+            2.236667
+          ],
+          [
+            -4.627068,
+            2.183758
+          ],
+          [
+            -4.458472,
+            2.129054
+          ],
+          [
+            -4.289877,
+            2.072535
+          ],
+          [
+            -4.121282,
+            2.014185
+          ],
+          [
+            -3.952687,
+            1.953986
+          ],
+          [
+            -3.784092,
+            1.891917
+          ],
+          [
+            -3.615497,
+            1.827957
+          ],
+          [
+            -3.446902,
+            1.762087
+          ],
+          [
+            -3.278307,
+            1.694283
+          ],
+          [
+            -3.109712,
+            1.624523
+          ],
+          [
+            -2.941117,
+            1.552781
+          ],
+          [
+            -2.772521,
+            1.479033
+          ],
+          [
+            -2.603926,
+            1.403251
+          ],
+          [
+            -2.435331,
+            1.325409
+          ],
+          [
+            -2.266736,
+            1.245475
+          ],
+          [
+            -2.098141,
+            1.163421
+          ],
+          [
+            -1.929546,
+            1.079214
+          ],
+          [
+            -1.760951,
+            0.992821
+          ],
+          [
+            -1.592356,
+            0.904206
+          ],
+          [
+            -1.423761,
+            0.813333
+          ],
+          [
+            -1.255166,
+            0.720164
+          ],
+          [
+            -1.086571,
+            0.624657
+          ],
+          [
+            -0.917975,
+            0.52677
+          ],
+          [
+            -0.74938,
+            0.426459
+          ],
+          [
+            -0.580785,
+            0.323678
+          ],
+          [
+            -0.41219,
+            0.218375
+          ],
+          [
+            -0.243595,
+            0.110501
+          ],
+          [
+            -0.075,
+            0.0
+          ]
+        ]
+      }
+    },
+    {
+      "objectId": 1,
+      "body": 1,
+      "material": "weldox700e",
+      "start": [
+        0.025,
+        0.025,
+        0.0
+      ],
+      "end": [
+        6.0,
+        60.0,
+        0.001
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 7.85e-06
+    },
+    {
+      "objectId": 2,
+      "body": 2,
+      "material": "weldox700e",
+      "start": [
+        6.025,
+        0.025,
+        0.0
+      ],
+      "end": [
+        12.0,
+        60.0,
+        0.001
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "density": 7.85e-06
+    }
+  ],
+  "Constraints": [
+    {
+      "name": "rim",
+      "region": [
+        [
+          -1.0,
+          59.85,
+          -1.0
+        ],
+        [
+          13.0,
+          61.0,
+          1.0
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

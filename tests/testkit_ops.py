@@ -47,7 +47,7 @@ def lam_and_L(solver):
                       solver.h_p, solver.dim_mode, solver.mmask, solver.axi_r_min,
                       int(solver.kernel_correction), solver.corr_tol, solver.grad_v,
                       solver.lam_tol, solver.lam, solver.L, solver.bnd_args, solver.mat_ids,
-                      solver.body_id, solver.rdiag, solver.rforce])
+                      solver.body_id, solver.rdiag, solver.rforce, solver.surf_n])
     return solver.lam.numpy().copy()
 
 
@@ -85,7 +85,7 @@ def pair_rates(solver, p, s=None):
                       int(solver.axi_conservative_r), 0.0, solver.morris_d, 0.0, 0.0,
                       solver.av_eps, 0, solver.hg_V0, solver.hg_w0, 0.0, a, de, dv, mu,
                       solver.bnd_args, solver.hg_pow, solver.hsv, solver.tau_skew,
-                      solver.ale_pow, solver.c_now])
+                      solver.ale_pow, solver.c_now, solver.surf_n])
     return a.numpy(), de.numpy()
 
 

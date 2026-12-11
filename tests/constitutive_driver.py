@@ -40,6 +40,7 @@ from warp_sph.materials import (
     DAMAGE_HJC,
     DAMAGE_GRADY_KIPP,
     DAMAGE_COCKS_ASHBY,
+    DAMAGE_COCKCROFT_LATHAM,
 )
 from warp_sph.material_cards import (
     derive_hjc_eos,
@@ -376,6 +377,10 @@ def pack_material_constants(
         row["CA_FMAX"] = damage_params.get("fmax", 0.99)
         row["CA_RATE"] = damage_params.get("rate_mode", 0)
         row["SPALL"] = damage_params.get("spall", 0.0)
+    elif damage_type == DAMAGE_COCKCROFT_LATHAM and damage_params is not None:
+        row["WCR"] = damage_params["w_cr"]
+        row["UF"] = damage_params.get("u_f", 0.0)
+        row["SPALL"] = damage_params.get("spall", 0.0)
 
     if hjc is not None:
         hrow, K_h, _ = hjc
@@ -479,6 +484,7 @@ class ConstitutiveDriver:
         self.damage = self.hsv[L.find("damage")]
         self.damage_t = self.hsv[L.find("damage_t")]
         self.omega = self.hsv[L.find("omega")]
+        self.cl_work = self.hsv[L.find("cl_work")]
         self.porosity = self.hsv[L.find("porosity")]
         self.sigma_h_peak = self.hsv[L.find("sigma_h_peak")]
         self.mu_max = self.hsv[L.find("mu_max")]
@@ -658,6 +664,9 @@ class ConstitutiveDriver:
 
     def get_porosity(self) -> np.ndarray:
         return self.porosity.numpy()
+
+    def get_cl_work(self) -> np.ndarray:
+        return self.cl_work.numpy()
 
     def get_omega(self) -> np.ndarray:
         return self.omega.numpy()

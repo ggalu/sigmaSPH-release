@@ -1,0 +1,120 @@
+# ==============================================================================
+# Zhang et al. (2025) §5.6, Figs. 22-24: 3D round Taylor bar impact
+# ==============================================================================
+# Cylindrical aluminum bar (R = 3.91e-3 m, L = 2.346e-2 m, dp = R/12) impacting
+# a rigid frictionless wall at z = 0 with velocity v0 = (0, 0, -373) m/s.
+# Material: linear EOS + J2 perfect plasticity (rho0 = 2700 kg/m^3,
+# E = 7.82e10 Pa, nu = 0.3, sigma_Y = 2.9e8 Pa).
+# Units: SI (m, kg, s, Pa).
+# Wall: static MeshBodies box below z = 0 with friction 0.0 (penalty contact,
+# compatible with fullForce: true).
+# ==============================================================================
+{
+  "Domain": {
+    "start": [-0.015, -0.015, -0.006],
+    "end": [0.015, 0.015, 0.028],
+    "particleRadius": 0.00016291666666666667,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": false,
+    "boundary": "open"
+  },
+
+  "Time": {
+    "CFL": 0.15,
+    "duration": 6.0e-5,
+    "maxSteps": 500000,
+    "stepsPerRenderUpdate": 50
+  },
+
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "riemannSolver": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+
+  "Materials": [
+    {
+      "name": "aluminum_taylor",
+      "density0": 2700.0,
+      "riemannLimiter": true,
+      "eos": { "type": "linear" },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 7.82e10,
+        "poissonRatio": 0.3,
+        "plasticity": {
+          "model": "linear",
+          "yieldStress": 2.9e8,
+          "hardeningModulus": 0.0
+        }
+      }
+    }
+  ],
+
+  "Load": {
+    "gravitation": [0.0, 0.0, 0.0],
+    "rampTime": 0.0
+  },
+
+  "Diffusion": {
+    "delta": 0.05
+  },
+
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.005,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+
+  "Hourglass": {
+    "alpha": 0.25
+  },
+
+  "MeshBodies": [
+    {
+      "name": "rigid_wall",
+      "type": "static",
+      "geometry": {
+        "primitive": "box",
+        "min": [-0.02, -0.02, -0.005],
+        "max": [0.02, 0.02, 0.0]
+      },
+      "friction": 0.0
+    }
+  ],
+
+  "SolidBlocks": [
+    {
+      "material": "aluminum_taylor",
+      "objectId": 0,
+      "start": [-0.004072916666666667, -0.004072916666666667, 0.00016291666666666667],
+      "end": [0.004072916666666667, 0.004072916666666667, 0.023622916666666667],
+      "velocity": [0.0, 0.0, -373.0],
+      "shape": {
+        "type": "cylinder",
+        "axis": "z",
+        "radius": 0.00391,
+        "center": [0.0, 0.0, 0.011892916666666667]
+      },
+      "color": [180, 180, 195]
+    }
+  ],
+
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 3.0e-6,
+    "metrics": true,
+    "metricsInterval": 50,
+    "constraints": false
+  }
+}

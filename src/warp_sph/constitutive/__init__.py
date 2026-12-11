@@ -13,7 +13,7 @@ Provides:
                       ueos_low_density_foam, ueos_bulk_csq_low_density_foam
 - Damage & failure: udamage_source, udamage_none, udamage_threshold,
                     udamage_johnson_cook, udamage_cocks_ashby,
-                    udamage_hjc, udamage_orthotropic
+                    udamage_hjc, udamage_orthotropic, udamage_cockcroft_latham
 """
 from .common import (
     HSV_DAMAGE,
@@ -42,6 +42,7 @@ from .common import (
     DMG_CA,
     DMG_THRESHOLD,
     DMG_ORTHOTROPIC,
+    DMG_CL,
     EOS_LINEAR,
     EOS_TAIT,
     EOS_MG,
@@ -277,6 +278,9 @@ from .damage import (
     udamage_cocks_ashby,
     udamage_hjc,
     udamage_orthotropic,
+    cl_max_principal,
+    cl_damage_step,
+    udamage_cockcroft_latham,
 )
 
 __all__ = [
@@ -295,7 +299,7 @@ __all__ = [
     "store_vec8",
     # Constants
     "PLAST_NONE", "PLAST_LINEAR", "PLAST_JC", "PLAST_HJC", "PLAST_ZA", "PLAST_LDF", "PLAST_FP",
-    "DMG_JC", "DMG_HJC", "DMG_GK", "DMG_CA", "DMG_THRESHOLD", "DMG_ORTHOTROPIC",
+    "DMG_JC", "DMG_HJC", "DMG_GK", "DMG_CA", "DMG_THRESHOLD", "DMG_ORTHOTROPIC", "DMG_CL",
     "EOS_LINEAR", "EOS_TAIT", "EOS_MG", "EOS_HJC", "EOS_JWL", "EOS_LDF", "EOS_FP",
     "LDF_A", "LDF_B", "LDF_C", "LDF_EPSA", "LDF_NAIR", "LDF_P0", "LDF_PHI", "LDF_JMIN",
     "ldf_switch", "ldf_sig_bar",
@@ -324,4 +328,5 @@ __all__ = [
     "hjc_damage_increment", "gk_active_flaws", "gk_damage_step", "dev_transmitted", "ortho_damage_step",
     "udamage_source", "udamage_none", "udamage_threshold", "udamage_johnson_cook",
     "udamage_cocks_ashby", "udamage_hjc", "udamage_orthotropic",
+    "cl_max_principal", "cl_damage_step", "udamage_cockcroft_latham",
 ]

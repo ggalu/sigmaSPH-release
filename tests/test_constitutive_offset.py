@@ -22,7 +22,8 @@ negative control reads table B at the offsets of table A and requires a differen
 
 The materials are those of the reference decks (tests/data/material_rows_reference_decks.json,
 written by tools/dump_material_rows.py from the solver's packer), so that the functions run
-through the branches the decks use. Each is evaluated in six deformation states: strain
+through the branches the decks use, and one synthetic material for the Cockcroft-Latham damage,
+which no reference deck uses: the dogbone steel with that damage model (2026-12-10). Each is evaluated in six deformation states: strain
 amplitudes 1e-4, 1e-2 and 0.2, in tension and in compression, with stresses scaled by the
 material's own shear modulus.
 
@@ -53,7 +54,7 @@ from warp_sph.constitutive import (
     ueos_linear_tait, ueos_bulk_csq_linear_tait, ueos_mie_gruneisen, ueos_bulk_csq_mie_gruneisen,
     ueos_hjc, ueos_bulk_csq_hjc, ueos_jwl, ueos_bulk_csq_jwl,
     udamage_none, udamage_threshold, udamage_johnson_cook, udamage_cocks_ashby, udamage_hjc,
-    udamage_orthotropic,
+    udamage_orthotropic, udamage_cockcroft_latham,
     ortho_sound_speed, ortho_elastic_energy, dev_transmitted,
 )
 
@@ -186,6 +187,10 @@ def eval_all_kernel(
         y0, Y1, y2, y3 = udamage_cocks_ashby(dt, p_raw, s_trial, d_eps, temp, L, lc, 0.5 * lc, R,
                                              1.0, fmin, fmax, fn, cm, mi, o_dmg, hsv, SLOT0, t,
                                              rho, rho0)
+    elif dk == 7:
+        y0, Y1, y2, y3 = udamage_cockcroft_latham(dt, p_raw, s_trial, d_eps, temp, L, lc, 0.5 * lc,
+                                                  R, 1.0, fmin, fmax, fn, cm, mi, o_dmg, hsv, SLOT0,
+                                                  t, rho, rho0)
     elif dk == 2 or dk == 3:
         y0, Y1, y2, y3 = udamage_hjc(dt, p_raw, s_trial, d_eps, temp, L, lc, 0.5 * lc, R, 1.0,
                                      fmin, fmax, fn, cm, mi, o_dmg, hsv, SLOT0, t, rho, rho0)
@@ -216,7 +221,14 @@ SHIFT = {"elastic": 5, "strength": 12, "eos": 23, "damage": 31}
 def _load_rows():
     with open(FIXTURE) as fh:
         d = json.load(fh)
-    return d["rows"], d["labels"]
+    rows, labels = d["rows"], d["labels"]
+    # No reference deck uses the Cockcroft-Latham damage (2026-12-10), so the dogbone steel is
+    # given it here: W_cr just above the history value 0.05 that _eval starts from, so that the
+    # larger amplitudes initiate, u_f > 0 for the softening branch, and a spall strength
+    k = labels.index("tensile_axi_dogbone:0")
+    rows = rows + [{**rows[k], "k_damage": 7.0, "WCR": 0.06, "UF": 0.01, "SPALL": 5.0}]
+    labels = labels + ["synthetic: tensile_axi_dogbone:0 with cockcroft_latham"]
+    return rows, labels
 
 
 def _table_a(rows):

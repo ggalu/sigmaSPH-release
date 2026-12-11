@@ -1,7 +1,7 @@
 # ==============================================================================
 # Piekutowski (1996) shot 4-1291, 3D quarter model, 8 particle layers through the sheet
 # ==============================================================================
-# Example E5 of the CPC article. Written by preprocessor/make_piekutowski_deck.py, whose
+# Application A2 of the CPC article. Written by preprocessor/make_piekutowski_deck.py, whose
 # docstring gives the sources, the materials and the differences from the experiment.
 #   Sphere: 2017-T4, diameter 9.53 mm, 6710 m/s along +x.
 #   Sheet: 6061-T6, 1.5494 mm thick, front face at x = 0, quarter disc of radius 40.0 mm.

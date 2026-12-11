@@ -61,6 +61,7 @@ SCRATCH = frozenset((
 # is taken from the deck the restart is loaded with, so that a run can be continued with a
 # changed key.
 HOST_FLOAT = ("time", "dt", "dt_cfl", "viscous_work", "viscous_energy", "hourglass_energy")
+OPTIONAL_HOST_FLOAT = ("hg_tau_prev", "hg_tau_acc")
 HOST_INT = ("step_count", "hg_sts_last", "hg_current_stages", "levels_sorted")
 
 # The float64 energy counters (slotted), restored so that the ledger continues.
@@ -155,7 +156,7 @@ class RestartWriter:
                               chunksizes=(1, chunk) + tuple(b.shape[1:]))
             self.names.append(name)
         ds.arrays = " ".join(self.names)
-        for name in HOST_FLOAT:
+        for name in HOST_FLOAT + OPTIONAL_HOST_FLOAT:
             ds.createVariable(name, "f8", ("frame",))
         for name in HOST_INT:
             ds.createVariable(name, "i8", ("frame",))
@@ -171,8 +172,8 @@ class RestartWriter:
         rows = dict(s._particle_arrays())
         for name in self.names:
             ds[name][k] = rows[name].numpy()
-        for name in HOST_FLOAT:
-            ds[name][k] = float(getattr(s, name))
+        for name in HOST_FLOAT + OPTIONAL_HOST_FLOAT:
+            ds[name][k] = float(getattr(s, name, 0.0))
         for name in HOST_INT:
             ds[name][k] = int(getattr(s, name))
         ds["impulse_ext"][k] = np.asarray(getattr(s, "impulse_ext", np.zeros(3)), dtype=np.float64)
@@ -259,6 +260,9 @@ def load_restart(solver, path, frame=-1):
             a.assign(b)
         for name in HOST_FLOAT:
             setattr(solver, name, float(ds[name][k]))
+        for name in OPTIONAL_HOST_FLOAT:
+            if name in ds.variables:
+                setattr(solver, name, float(ds[name][k]))
         for name in HOST_INT:
             v = int(ds[name][k])
             setattr(solver, name, bool(v) if name == "levels_sorted" else v)

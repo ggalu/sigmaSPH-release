@@ -1,0 +1,136 @@
+# Z3_cube_dx0.0125_nolim_cfl0.15.json: Z3, the spinning cube at dx0 = 0.0125 m and CFL number 0.15, with the fast Rayleigh damper, without the limiter of the Riemann solver.
+# Derived from data/scenes/05-00_spinning_cube_zhang2026.json; the keys that differ from it:
+#   Domain.particleRadius = 0.00625
+#   Hourglass.form = "rate_bounded"
+#   Hourglass.limiter = "gen_minmod"
+#   Hourglass.limiterBeta = 0.5
+#   Hourglass.superTimeStepping.count = "lattice"
+#   Hourglass.superTimeStepping.holdConstrained = true
+#   Hourglass.superTimeStepping.integrator = "explicit"
+#   Hourglass.superTimeStepping.mode = "subcycle"
+#   Hourglass.superTimeStepping.split = "kick"
+#   Materials[rubber].riemannLimiter = false
+#   Solver.fullForce = true
+#   Solver.lEigTol = 0.05
+#   Time.CFL = 0.15
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/Z3_cube/Z3_cube_dx0.0125_nolim_cfl0.15.json --no-gui
+{
+  "Domain": {
+    "start": [
+      -1.0,
+      -1.0,
+      -1.0
+    ],
+    "end": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "particleRadius": 0.00625,
+    "supportRadiusFactor": 6.0,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.15,
+    "duration": 0.45,
+    "maxSteps": 1000000,
+    "stepsPerRenderUpdate": 20
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "kernelCorrection": true,
+    "riemannSolver": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+  "Materials": [
+    {
+      "name": "rubber",
+      "density0": 1100.0,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 17000000.0,
+        "poissonRatio": 0.3
+      },
+      "riemannLimiter": false
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "Hourglass": {
+    "alpha": 2.0,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit",
+      "holdConstrained": true
+    }
+  },
+  "Diffusion": {
+    "delta": 0.03
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.05,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": false,
+    "aleHistory": true
+  },
+  "Output": {
+    "netcdf": true,
+    "restart": true,
+    "restartEvery": 5,
+    "timeInterval": 0.0025,
+    "colorField": "velocity"
+  },
+  "SolidBlocks": [
+    {
+      "objectId": 0,
+      "material": "rubber",
+      "start": [
+        -0.5,
+        -0.5,
+        -0.5
+      ],
+      "end": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotVelocity": [
+        0.0,
+        0.0,
+        50.0
+      ],
+      "density": 1100.0,
+      "color": [
+        90,
+        150,
+        200
+      ]
+    }
+  ]
+}

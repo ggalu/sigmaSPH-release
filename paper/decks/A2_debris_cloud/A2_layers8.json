@@ -1,0 +1,42 @@
+# A2_layers8.json: A2, the debris cloud of Piekutowski shot 4-1291 with 8 particle layers through the sheet, with Johnson-Cook fracture and the spall strength, without the melt cutoff.
+# Derived from data/scenes/27-02_hvi_3d_quarter_piekutowski_4-1291_spall.json; the keys that differ from it:
+#   Materials[sheet].damage.D1 = -0.77
+#   Materials[sheet].damage.D2 = 1.45
+#   Materials[sheet].damage.D3 = -0.47
+#   Materials[sheet].damage.D4 = 0.0
+#   Materials[sheet].damage.D5 = 1.6
+#   Materials[sheet].damage.failureDisplacement = 1e-09
+#   Materials[sheet].damage.model = "johnson_cook"
+#   Materials[sheet].meltCutoff = false
+#   Materials[sphere].damage.D1 = 0.13
+#   Materials[sphere].damage.D2 = 0.13
+#   Materials[sphere].damage.D3 = -1.5
+#   Materials[sphere].damage.D4 = 0.011
+#   Materials[sphere].damage.D5 = 0.0
+#   Materials[sphere].damage.failureDisplacement = 1e-09
+#   Materials[sphere].damage.model = "johnson_cook"
+#   Materials[sphere].meltCutoff = false
+#   Solver.artificialViscosity.alpha = 1.0
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/A2_debris_cloud/A2_layers8.json --no-gui
+{
+  "Base": "data/scenes/27-02_hvi_3d_quarter_piekutowski_4-1291_spall.json",
+  "Override": {
+    "Solver.artificialViscosity.alpha": 1.0,
+    "Materials[sphere].damage.model": "johnson_cook",
+    "Materials[sphere].damage.D1": 0.13,
+    "Materials[sphere].damage.D2": 0.13,
+    "Materials[sphere].damage.D3": -1.5,
+    "Materials[sphere].damage.D4": 0.011,
+    "Materials[sphere].damage.D5": 0.0,
+    "Materials[sphere].damage.failureDisplacement": 1e-09,
+    "Materials[sheet].damage.model": "johnson_cook",
+    "Materials[sheet].damage.D1": -0.77,
+    "Materials[sheet].damage.D2": 1.45,
+    "Materials[sheet].damage.D3": -0.47,
+    "Materials[sheet].damage.D4": 0.0,
+    "Materials[sheet].damage.D5": 1.6,
+    "Materials[sheet].damage.failureDisplacement": 1e-09,
+    "Materials[sphere].meltCutoff": false,
+    "Materials[sheet].meltCutoff": false
+  }
+}

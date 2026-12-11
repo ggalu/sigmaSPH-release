@@ -32,6 +32,7 @@ DAMAGE_GRADY_KIPP = 3
 DAMAGE_COCKS_ASHBY = 4
 DAMAGE_THRESHOLD = 5
 DAMAGE_ORTHOTROPIC = 6
+DAMAGE_COCKCROFT_LATHAM = 7
 
 
 @dataclass
@@ -393,6 +394,33 @@ def parse_material(mat_spec: Dict[str, Any], mat_id: int) -> MaterialRecord:
             damage_params[5] = float(damage_cfg.get("failureDisplacement", 0.1))
             damage_params[6] = float(damage_cfg.get("EFMIN", damage_cfg.get("JCF_EFMIN", 0.0)))
             damage_params[22] = float(damage_cfg.get("spallPressure", 0.0))
+        elif d_model == "cockcroft_latham":
+            # Cockcroft-Latham: W = int <sigma_1> d eps_p reaches criticalWork (CODE_DESCRIPTION 6.7).
+            # A material has one damage model, so the card reuses entries of the array: W_cr in
+            # [0], u_f in [5] (the Johnson-Cook failureDisplacement entry) and the spall pressure
+            # in [22]. u_f = 0, the default, fails the particle outright at initiation.
+            damage_type = DAMAGE_COCKCROFT_LATHAM
+            if "criticalWork" not in damage_cfg:
+                raise ValueError(f"material '{name}': the Cockcroft-Latham damage needs "
+                                 "damage.criticalWork, the critical plastic work W_cr")
+            w_cr = float(damage_cfg["criticalWork"])
+            u_f = float(damage_cfg.get("failureDisplacement", 0.0))
+            p_sp = float(damage_cfg.get("spallPressure", 0.0))
+            if not w_cr > 0.0:
+                raise ValueError(f"material '{name}': damage.criticalWork must be positive, got {w_cr:g}")
+            if u_f < 0.0:
+                raise ValueError(f"material '{name}': damage.failureDisplacement must not be "
+                                 f"negative, got {u_f:g}")
+            if p_sp < 0.0:
+                raise ValueError(f"material '{name}': damage.spallPressure must not be "
+                                 f"negative, got {p_sp:g}")
+            if plasticity_type == PLASTICITY_NONE:
+                raise ValueError(f"material '{name}': the Cockcroft-Latham damage accumulates "
+                                 "plastic work and needs a strength.plasticity model; without one "
+                                 "the plastic strain stays zero and the model can never act")
+            damage_params[0] = w_cr
+            damage_params[5] = u_f
+            damage_params[22] = p_sp
         elif d_model == "hjc":
             damage_type = DAMAGE_HJC
             damage_params[0] = float(damage_cfg.get("D1", 0.04))

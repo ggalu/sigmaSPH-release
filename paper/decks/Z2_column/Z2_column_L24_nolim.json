@@ -1,0 +1,184 @@
+# Z2_column_L24_nolim.json: Z2, the bending column at L/dp = 24, with the fast Rayleigh damper (alpha = 1), without the limiter of the Riemann solver.
+# Derived from data/scenes/Zhang_verification_02_bending_column.json; the keys that differ from it:
+#   Constraints[base_clamp].region = [[-0.1, -0.1, -0.225], [1.1, 1.1, 0.0]]
+#   Domain.particleRadius = 0.020833333333333332
+#   Domain.start = [-2.0, -2.0, -0.6458333333333333]
+#   Hourglass.alpha = 1.0
+#   Hourglass.form = "rate_bounded"
+#   Hourglass.limiter = "gen_minmod"
+#   Hourglass.limiterBeta = 0.5
+#   Hourglass.superTimeStepping.count = "lattice"
+#   Hourglass.superTimeStepping.holdConstrained = true
+#   Hourglass.superTimeStepping.integrator = "explicit"
+#   Hourglass.superTimeStepping.mode = "subcycle"
+#   Hourglass.superTimeStepping.split = "kick"
+#   Materials[column_rubber].riemannLimiter = false
+#   SolidBlocks[0].start (changed)
+#   SolidBlocks[1].start (changed)
+#   Time.duration = 3.0
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/Z2_column/Z2_column_L24_nolim.json --no-gui
+{
+  "Domain": {
+    "start": [
+      -2.0,
+      -2.0,
+      -0.6458333333333333
+    ],
+    "end": [
+      5.5,
+      4.0,
+      6.5
+    ],
+    "particleRadius": 0.020833333333333332,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": false,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.15,
+    "duration": 3.0,
+    "maxSteps": 500000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "riemannSolver": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+  "Materials": [
+    {
+      "name": "column_rubber",
+      "density0": 1100.0,
+      "riemannLimiter": false,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 17000000.0,
+        "poissonRatio": 0.45
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rampTime": 0.0
+  },
+  "Diffusion": {
+    "delta": 0.0
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.009,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 1.0,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit",
+      "holdConstrained": true
+    }
+  },
+  "Constraints": [
+    {
+      "name": "base_clamp",
+      "region": [
+        [
+          -0.1,
+          -0.1,
+          -0.225
+        ],
+        [
+          1.1,
+          1.1,
+          0.0
+        ]
+      ],
+      "components": "xyz",
+      "displacement": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "SolidBlocks": [
+    {
+      "material": "column_rubber",
+      "objectId": 0,
+      "body": 0,
+      "start": [
+        0.020833333333333332,
+        0.020833333333333332,
+        -0.10416666666666666
+      ],
+      "end": [
+        1.0,
+        1.0,
+        0.0
+      ],
+      "velocity": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "color": [
+        120,
+        120,
+        120
+      ]
+    },
+    {
+      "material": "column_rubber",
+      "objectId": 1,
+      "body": 0,
+      "start": [
+        0.020833333333333332,
+        0.020833333333333332,
+        0.020833333333333332
+      ],
+      "end": [
+        1.0,
+        1.0,
+        6.0
+      ],
+      "velocity": [
+        8.660254037844387,
+        5.0,
+        0.0
+      ],
+      "color": [
+        70,
+        130,
+        180
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.02,
+    "metrics": true,
+    "metricsInterval": 100,
+    "constraints": false
+  }
+}

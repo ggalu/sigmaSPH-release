@@ -1,127 +1,126 @@
 # The runs of the article
 
-Every number and figure of the article comes from one of the runs below. Each run directory held a
-`RUN_RECORD.md` written by the run wrapper: the deck and its checksum, the development commit and
-whether any file under `src/` differed from it, the GPU, the command, the start time, the wall time
-and the exit code. This file collects those records. The run directories themselves (tens of GB of
-NetCDF output) are not part of the release; the scripts in `scripts/` read them from the directory
-named by the environment variable `SIGMASPH_RUNS`, with the subdirectory names given here.
+Every number and figure of the CPC article on sigmaSPH comes from one of the runs below. Each row
+belongs to one deck of `decks/` and gives the record that the run left in its directory: the
+development commit of sigmaSPH as recorded, the GPU and the device index, the start time (for runs
+made with `tools/study.py`, the time the run was prepared, a few seconds before it started), the
+wall time, the outcome, and the software versions as far as the record holds them.
 
-Common to all runs unless a row says otherwise: development commit f3de091c (tag cpc-rc1), with no
-file under `src/` changed; host primeline, an NVIDIA L40 with driver 580.178.04; Python 3.12.14,
-Warp 1.17.0, NumPy 2.4.6; the command `python src/run_warp.py --scene_file <deck> --no-gui`.
+All runs were made on one machine with two NVIDIA L40 GPUs. A recorded commit that ends in
+`-dirty`, or that is given with changed files, is a working tree with uncommitted changes; the
+note below the table names the commit under which those changes were later committed unchanged.
 
 The checksum is the first 16 hexadecimal digits of the SHA-256 of the deck as it was run. The
-copies in `paper/decks/` carry three or more comment lines more at their head (the base deck
-and the keys that differ from it) and lack the comment lines that cited internal records, so
-their checksums differ; their keys and values are those of the run (checked when `paper/` was
-assembled).
+copies in `decks/` carry a new header (the item of the article, the base deck and the keys that
+differ from it) instead of the comment lines that named the run directories, so their checksums
+differ; their keys and values are those of the run (checked when `paper/` was assembled).
 
-## E1, the graded tensile bar: resolution levels
+## Z1, the oscillating plate (Section 6)
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E1_convergence_2026-11-11/N08` | `data/scenes/02-04_tensile_axi_dogbone_graded_mesh_r8.json` | acb5b3e6552d2957 | 2026-11-11 23:31 | 35.0 | 0 |
-| `E1_convergence_2026-11-11/N15` | `data/scenes/02-03_tensile_axi_dogbone_graded_mesh.json` | 61fdc40047e7ed1b | 2026-11-11 23:31 | 58.0 | 0 |
-| `E1_convergence_2026-11-11/N30` | `data/scenes/02-05_tensile_axi_dogbone_graded_mesh_r30.json` | b6ae808dd3e8ff5f | 2026-11-11 23:32 | 179.0 | 0 |
-| `E1_convergence_2026-11-11/N60` (record written by hand) | `data/scenes/02-06_tensile_axi_dogbone_graded_mesh_r60.json` | 40e1f7383360c23a | 2026-11-11 23:34 |  | completed (see the record) |
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `Z1_plate/Z1_plate_H10_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:40:36 | 110.8 | completed, 72072 steps | Warp 1.17.0; Python and driver not recorded | fd72b532cdc59b89 |
+| `Z1_plate/Z1_plate_H20_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:42:29 | 227.5 | completed, 144136 steps | Warp 1.17.0; Python and driver not recorded | 72111136d8e9a06d |
+| `Z1_plate/Z1_plate_H40_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 21:41:34 | 463.1 | completed, 288266 steps | Warp 1.17.0; Python and driver not recorded | c7ca61d1ff4d1c92 |
 
-## E1: time-step series and ablation
+- release/v1.1.0-32-g24572c2-dirty: 7083f06 (the uncommitted change of the tree, the key `holdConstrained`, was committed unchanged as 7083f06).
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E1_variants_2026-11-11/N15_alpha0.1` | `paper/decks/N15_alpha0.1.json` | 396ef797b9114e64 | 2026-11-12 01:45 | 63.8 | 0 |
-| `E1_variants_2026-11-11/N15_alpha1.0` | `paper/decks/N15_alpha1.0.json` | 4723bbe57dcf9894 | 2026-11-12 01:46 | 68.8 | 0 |
-| `E1_variants_2026-11-11/N15_cfl0.1` | `paper/decks/N15_cfl0.1.json` | 7420d87da704dfcb | 2026-11-11 23:31 | 120.0 | 0 |
-| `E1_variants_2026-11-11/N15_cfl0.2` | `paper/decks/N15_cfl0.2.json` | e486ee88ffe77053 | 2026-11-11 23:33 | 108.0 | 0 |
-| `E1_variants_2026-11-11/N15_cfl0.4` | `paper/decks/N15_cfl0.4.json` | 37c8f5f22123e166 | 2026-11-11 23:35 | 105.0 | 0 |
-| `E1_variants_2026-11-11/N15_nodiffusion` | `paper/decks/N15_nodiffusion.json` | 32810294dd3092ee | 2026-11-11 23:38 | 64.0 | 0 |
-| `E1_variants_2026-11-11/N15_nohourglass` | `paper/decks/N15_nohourglass.json` | 219a0354577a0318 | 2026-11-11 23:37 | 26.0 | 0 |
-| `E1_variants_2026-11-11/N15_norelax` | `paper/decks/N15_norelax.json` | f464493bdc5a3a37 | 2026-11-11 23:39 | 55.0 | 0 |
-| `E1_variants_2026-11-11/N15_noshift` (record written by hand) | `paper/decks/N15_noshift.json` | 8079f6b909613655 |  |  | completed (see the record) |
-| `E1_variants_2026-11-11/N30_nodiffusion` | `paper/decks/N30_nodiffusion.json` | 75e25c7bf8447d50 | 2026-11-11 23:43 | 198.9 | 0 |
-| `E1_variants_2026-11-11/N30_nohourglass` | `paper/decks/N30_nohourglass.json` | b5d6630cc8b9a0d2 | 2026-11-11 23:42 | 52.6 | 0 |
-| `E1_variants_2026-11-11/N30_norelax` | `paper/decks/N30_norelax.json` | 7c55d57e57168a03 | 2026-11-11 23:46 | 197.2 | 0 |
-| `E1_variants_2026-11-11/N30_noshift` | `paper/decks/N30_noshift.json` | 3761dc0175cb85b8 | 2026-11-11 23:40 | 107.0 | 0 |
+## Z2, the bending column (Section 6)
 
-## E3, the tantalum spall: the article's runs (fitted Johnson-Cook constants)
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `Z2_column/Z2_column_L6_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:40:14 | 19.4 | completed, 9707 steps | Warp 1.17.0; Python and driver not recorded | 1960c2d73f39ade7 |
+| `Z2_column/Z2_column_L12_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:28:32 | 42.0 | completed, 19407 steps | Warp 1.17.0; Python and driver not recorded | 45697b0633ae4ba9 |
+| `Z2_column/Z2_column_L24_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:25:18 | 191.7 | completed, 38814 steps | Warp 1.17.0; Python and driver not recorded | e6f446cd1f3ca819 |
+| `Z2_column/Z2_column_L48_nolim.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 21:49:20 | 3594.7 | completed, 77712 steps | Warp 1.17.0; Python and driver not recorded | 0f47fe65f6d6d94e |
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E3_spall_2026-11-12_jcfit/dx0.125` | `paper/decks/E3_dx0.125_jcfit.json` | 01eb90109db6fa9f | 2026-11-12 14:03 | 34.3 | 0 |
-| `E3_spall_2026-11-12_jcfit/dx0.25` | `paper/decks/E3_dx0.25_jcfit.json` | b02b96db61f1dc32 | 2026-11-12 14:03 | 10.3 | 0 |
-| `E3_spall_2026-11-12_jcfit/dx0.5` | `paper/decks/E3_dx0.5_jcfit.json` | ddb64fbfad043e98 | 2026-11-12 14:03 | 5.2 | 0 |
+- release/v1.1.0-32-g24572c2-dirty: 7083f06 (the uncommitted change of the tree, the key `holdConstrained`, was committed unchanged as 7083f06).
 
-## E3: the planar check (Section 7.4), and the runs with the earlier strength card (used only for the timing of Section 8)
+## Z3, the spinning cube (Section 6)
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E3_spall_2026-11-11/dx0.125` | `paper/decks/E3_dx0.125_mstrength.json` | 8b3bc03717bebb07 | 2026-11-11 23:43 | 53.0 | 0 |
-| `E3_spall_2026-11-11/dx0.25` | `paper/decks/E3_dx0.25_mstrength.json` | 68bac2fb0962550d | 2026-11-11 23:43 | 16.7 | 0 |
-| `E3_spall_2026-11-11/dx0.5` | `paper/decks/E3_dx0.5_mstrength.json` | f504021abf35ea0f | 2026-11-11 23:43 | 9.8 | 0 |
-| `E3_spall_2026-11-11/dx0.5_planar_check` | `paper/decks/E3_dx0.5_planar_check.json` | 025db2a05d57eaa4 | 2026-11-12 09:15 | 6.6 | 0 |
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `Z3_cube/Z3_cube_dx0.05_nolim_cfl0.052.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:37:11 | 17.6 | completed, 8329 steps | Warp 1.17.0; Python and driver not recorded | 8a69fda34f8af54c |
+| `Z3_cube/Z3_cube_dx0.05_nolim_cfl0.15.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:37:31 | 7.5 | completed, 2888 steps | Warp 1.17.0; Python and driver not recorded | b2032f2092de98f3 |
+| `Z3_cube/Z3_cube_dx0.05_nolim_cfl0.3.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:37:41 | 5.1 | completed, 1445 steps | Warp 1.17.0; Python and driver not recorded | 607436bfac9cf62e |
+| `Z3_cube/Z3_cube_dx0.025_nolim_cfl0.15.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:36:43 | 25.7 | completed, 5776 steps | Warp 1.17.0; Python and driver not recorded | 5bf60b2ba49de6e0 |
+| `Z3_cube/Z3_cube_dx0.0125_nolim_cfl0.15.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:28:44 | 475.8 | completed, 11548 steps | Warp 1.17.0; Python and driver not recorded | f1b03eae4c4d7de2 |
 
-## E4, the sphere on the concrete plate
+- release/v1.1.0-31-g4ef72f1-dirty: 4ef72f1 with uncommitted changes, which the record does not name. The article reports these runs for 7083f06, because 7083f06 changes only code that `holdConstrained` switches on for a constrained particle; the cube has no constraint, and the Taylor bar decks do not set the key.
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E4_chocron_2026-11-12/E4_dx1_a0.1` | `paper/decks/E4_dx1_a0.1.json` | ede3037bf60891b4 | 2026-11-12 01:50 | 1720.3 | 0 |
-| `E4_chocron_2026-11-12/E4_dx1_a0.1_efmin0.05` | `paper/decks/E4_dx1_a0.1_efmin0.05.json` | c58569b9c701dba4 | 2026-11-12 02:19 | 1606.4 | 0 |
-| `E4_chocron_2026-11-12/E4_dx1_a2` | `paper/decks/E4_dx1_a2.json` | a3fd835c70a790a1 | 2026-11-12 02:46 | 1983.9 | 0 |
-| `E4_chocron_2026-11-12/E4_dx2_a0.1` | `paper/decks/E4_dx2_a0.1.json` | c79b25d6ef3aa246 | 2026-11-12 01:48 | 140.4 | 0 |
+## Z4, the Taylor bar (Section 6)
 
-## E4, the cylinder of Chocron et al. (momentum enhancement)
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `Z4_taylor_bar/Z4_taylor_R6.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 20:43:56 | 3.0 | completed, 1297 steps | Warp 1.17.0; Python and driver not recorded | 43df090e8c0a675d |
+| `Z4_taylor_bar/Z4_taylor_R12.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 20:43:47 | 6.2 | completed, 2586 steps | Warp 1.17.0; Python and driver not recorded | da687fea3f26bf13 |
+| `Z4_taylor_bar/Z4_taylor_R24.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 20:42:31 | 73.2 | completed, 5152 steps | Warp 1.17.0; Python and driver not recorded | b8ab3ed00821c3a4 |
+| `Z4_taylor_bar/Z4_taylor_R6_nolim.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:43:58 | 2.8 | completed, 1287 steps | Warp 1.17.0; Python and driver not recorded | 1fcca32e97dbb61a |
+| `Z4_taylor_bar/Z4_taylor_R12_nolim.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:43:49 | 6.0 | completed, 2572 steps | Warp 1.17.0; Python and driver not recorded | 19957e06efa90d4c |
+| `Z4_taylor_bar/Z4_taylor_R24_nolim.json` | release/v1.1.0-31-g4ef72f1-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 20:42:31 | 75.1 | completed, 5137 steps | Warp 1.17.0; Python and driver not recorded | eda38d5361ae088f |
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E4_chocron_cylinder_2026-11-12/150mpa` | `data/scenes/08-03_hvi_3d_full_al_chocron_cylinder_150mpa.json` | d45f0ce6d136febb | 2026-11-12 09:40 | 4021.3 | 0 |
-| `E4_chocron_cylinder_2026-11-12/44mpa` | `data/scenes/08-02_hvi_3d_full_al_chocron_cylinder_44mpa.json` | 4f95b24dc75427eb | 2026-11-12 09:40 | 3986.7 | 0 |
+- release/v1.1.0-31-g4ef72f1-dirty: 4ef72f1 with uncommitted changes, which the record does not name. The article reports these runs for 7083f06, because 7083f06 changes only code that `holdConstrained` switches on for a constrained particle; the cube has no constraint, and the Taylor bar decks do not set the key.
 
-## E5, Piekutowski shot 4-1291
+## A1, the graded tensile bar (Section 7)
 
-| run directory | deck | sha256 (16) | started | wall [s] | exit |
-|---|---|---|---|---|---|
-| `E5_piekutowski_2026-11-11/coarse` | `data/scenes/27-00_hvi_3d_quarter_piekutowski_4-1291.json` | 0311a41d5125fcc6 | 2026-11-11 23:43 | 20.9 | 0 |
-| `E5_piekutowski_2026-11-11/coarse_spall` | `data/scenes/27-02_hvi_3d_quarter_piekutowski_4-1291_spall.json` | 43eb380a704f885e | 2026-11-12 09:17 | 16.3 | 0 |
-| `E5_piekutowski_2026-11-11/fine` | `data/scenes/27-01_hvi_3d_quarter_piekutowski_4-1291_fine.json` | 93c26b4d1eea1666 | 2026-11-11 23:43 | 321.2 | 0 |
-| `E5_piekutowski_2026-11-11/fine_spall` | `data/scenes/27-03_hvi_3d_quarter_piekutowski_4-1291_spall_fine.json` | e628d03c9f6f92e2 | 2026-11-12 09:17 | 299.5 | 0 |
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `A1_tensile_bar/A1_N15.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:37:54 | 69.6 | completed, 15965 steps | Warp 1.17.0; Python and driver not recorded | 266a3b242c29ee1b |
+| `A1_tensile_bar/A1_N30.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:35:35 | 136.3 | completed, 31934 steps | Warp 1.17.0; Python and driver not recorded | f0f75740f9df2af3 |
+| `A1_tensile_bar/A1_N60.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:30:38 | 295.0 | completed, 63654 steps | Warp 1.17.0; Python and driver not recorded | c5460b0b44ef0783 |
+| `A1_tensile_bar/A1_N120.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:0) | 2026-12-09 21:30:38 | 652.6 | completed, 127524 steps | Warp 1.17.0; Python and driver not recorded | 373a9eee9ee47f1c |
+| `A1_tensile_bar/A1_N15_noshift.json` | release/v1.1.0-32-g24572c2-dirty | NVIDIA L40 (cuda:1) | 2026-12-09 21:39:06 | 64.7 | completed, 15965 steps | Warp 1.17.0; Python and driver not recorded | 3a75282aee61de46 |
+| `A1_tensile_bar/A1_N15_nohourglass.json` | 3b976365 | NVIDIA L40 (cuda:0) | 2026-12-09 14:56 | 26.9 | exit code 0 | Python 3.12.3, Warp 1.17.0, NumPy 2.4.6; driver 580.196.07 | 9049236eff7e6850 |
+| `A1_tensile_bar/A1_N15_noshift_nohourglass.json` | 3b976365 | NVIDIA L40 (cuda:0) | 2026-12-09 15:05 | 23.6 | exit code 0 | Python 3.12.3, Warp 1.17.0, NumPy 2.4.6; driver 580.196.07 | 243d06b0aee9cdf9 |
 
-The E1 record of N60 and of N15 without particle shifting were written by hand after the record
-step of the wrapper failed; the runs themselves completed, and the records say what is known of them.
+- release/v1.1.0-32-g24572c2-dirty: 7083f06 (the uncommitted change of the tree, the key `holdConstrained`, was committed unchanged as 7083f06).
 
-## E2, the clamped elastic cantilever
+## A2, the debris cloud (Section 7 and the precision measurement of Section 5)
 
-Run by `tools/cantilever_e2.py` on the base deck `data/scenes/26-00_cantilever_3d_elastic.json`; each run
-directory holds the tool's `tip_summary.json` (particle count, steps, wall time, options, commit, GPU, date).
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `A2_debris_cloud/A2_layers8.json` | 62f0de70 with 7 changed files under src/ | NVIDIA L40 (cuda:0) | 2026-11-18 22:12 | 23 | exit code 0 | driver 580.178.04 | 6abaeaa82e2b8f88 |
+| `A2_debris_cloud/A2_layers16.json` | 62f0de70 with 7 changed files under src/ | NVIDIA L40 (cuda:0) | 2026-11-18 22:17 | 357 | exit code 0 | driver 580.178.04 | 0d6480d061097036 |
+| `A2_debris_cloud/A2_layers16_nofailure.json` | f3de091c | NVIDIA L40 (cuda:0) | 2026-11-11 23:43 | 321.2 | exit code 0 | Python 3.12.14, Warp 1.17.0, NumPy 2.4.6; driver 580.178.04 | 93c26b4d1eea1666 |
 
-| run directory | options of `tools/cantilever_e2.py` | particles | steps | wall [s] | finished |
-|---|---|---|---|---|---|
-| `E2_cantilever_2026-11-11/nd10_a0` | `--nd 10 --alpha 0 --periods 15` | 10300 | 120642 | 199.8 | 2026-11-12 00:02 |
-| `E2_cantilever_2026-11-11/nd10_a0.1` | `--nd 10 --alpha 0.1 --periods 15` | 10300 | 120642 | 206.0 | 2026-11-11 23:58 |
-| `E2_cantilever_2026-11-11/nd10_a0.1_noshift` | `--nd 10 --alpha 0.1 --no-shift --periods 15` | 10300 | 120642 | 173.9 | 2026-11-12 00:55 |
-| `E2_cantilever_2026-11-11/nd10_a1` | `--nd 10 --alpha 1 --periods 15` | 10300 | 348638 | 599.7 | 2026-11-12 00:12 |
-| `E2_cantilever_2026-11-11/nd10_a4` | `--nd 10 --alpha 4 --periods 15` | 10300 | 1394550 | 2389.7 | 2026-11-12 00:52 |
-| `E2_cantilever_2026-11-11/nd20_a0` | `--nd 20 --alpha 0 --periods 15` | 81200 | 241283 | 857.8 | 2026-11-12 01:09 |
-| `E2_cantilever_2026-11-11/nd20_a0.1` | `--nd 20 --alpha 0.1 --periods 15` | 81200 | 241283 | 916.2 | 2026-11-12 00:10 |
-| `E2_cantilever_2026-11-11/nd20_a0.1_noshift` | `--nd 20 --alpha 0.1 --no-shift --periods 15` | 81200 | 241283 | 684.9 | 2026-11-12 03:15 |
-| `E2_cantilever_2026-11-11/nd20_a1` | `--nd 20 --alpha 1 --periods 15` | 81200 | 697275 | 2941.5 | 2026-11-12 01:58 |
-| `E2_cantilever_2026-11-11/nd20_a4` | `--nd 20 --alpha 4 --periods 15` | 81200 | 2789100 | 10388.9 | 2026-11-12 03:03 |
-| `E2_cantilever_2026-11-11/nd40_a0.1` | `--nd 40 --alpha 0.1 --periods 4` | 644800 | 128685 | 3999.1 | 2026-11-12 04:22 |
+- 62f0de70 with 7 changed files under src/: b53af83e (the changes under src/ were committed unchanged as b53af83e).
 
-## Section 8, performance
+## A3, the perforation of two steel plates (Section 7)
 
-Measured with `tools/step_baseline.py record --steps 200 --time 100 500 --repeats 3 <deck>`, one deck
-per process, on GPU 0 of primeline with no other process of ours on it:
-`stage5_2026-11-12/examples` (decks 02-06, 26-00, `paper/decks/E3_dx0.125_mstrength.json`,
-`paper/decks/E4_dx1_a0.1.json`, 27-01) and `stage5_2026-11-12/scaling` (`paper/decks/E5_layers*.json`; with
-int64 offsets and 2D row arrays, decks up to 43 layers / 44.0 M particles ran, with 48 layers hitting the 45 GiB
-VRAM physical capacity). The neighbour-search
-cost of Section 6 is `tools/variable_h_neighbour_cost.py --out neighbour_cost.json`
-(`stage5_2026-11-12/neighbour`). The same example decks were measured on an NVIDIA GeForce RTX 4060 Ti
-(8 GB) of the host minilla, driver 595.99.02, Warp 1.17.0, Python 3.12.13, NumPy 2.4.6, with the same
-commands. The precision checks of Section 6 are `scripts/precision_check.py` on the E5 run `fine`.
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `A3_perforation/A3_v800_dx0.025.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:0) | 2026-12-10 16:29:05 | 816.1 | completed, 46152 steps | Warp 1.17.0; Python and driver not recorded | 92ea6ebb40ab18ff |
+| `A3_perforation/A3_v800_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:0) | 2026-12-10 14:47:05 | 89.4 | completed, 19534 steps | Warp 1.17.0; Python and driver not recorded | 59206a885e3c9b19 |
+| `A3_perforation/A3_v800_dx0.075.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:26:12 | 37.9 | completed, 12827 steps | Warp 1.17.0; Python and driver not recorded | a9849a62769aad5e |
+| `A3_perforation/A3_v800_dx0.1.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:0) | 2026-12-10 14:46:30 | 25.9 | completed, 10619 steps | Warp 1.17.0; Python and driver not recorded | 28bb0f455c9cd45d |
+| `A3_perforation/A3_v800_dx0.15.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:0) | 2026-12-10 16:26:02 | 16.1 | completed, 7177 steps | Warp 1.17.0; Python and driver not recorded | 49c327ed1f98c89f |
+| `A3_perforation/A3_v800_dx0.2.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:0) | 2026-12-10 16:24:54 | 12.3 | completed, 6155 steps | Warp 1.17.0; Python and driver not recorded | aec8cc765ebc9a52 |
+| `A3_perforation/A3_v625_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 228.9 | completed, 26277 steps | Warp 1.17.0; Python and driver not recorded | 5734ff6d6086eef5 |
+| `A3_perforation/A3_v650_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 229.6 | completed, 26353 steps | Warp 1.17.0; Python and driver not recorded | 1795aae0c02c9436 |
+| `A3_perforation/A3_v675_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 217.8 | completed, 24691 steps | Warp 1.17.0; Python and driver not recorded | 3e9ce2fe6e6405bc |
+| `A3_perforation/A3_v725_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 200.1 | completed, 22550 steps | Warp 1.17.0; Python and driver not recorded | 44b9c92fae54c178 |
+| `A3_perforation/A3_v850_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 161.0 | completed, 18726 steps | Warp 1.17.0; Python and driver not recorded | 1b5e376b5293391e |
+| `A3_perforation/A3_v950_dx0.05.json` | release/v1.1.0-47-g14d2ea1-dirty | NVIDIA L40 (cuda:1) | 2026-12-10 16:31:47 | 172.4 | completed, 19595 steps | Warp 1.17.0; Python and driver not recorded | 5b9904e3caa1694e |
 
-## Reference data not shipped as files
+- release/v1.1.0-47-g14d2ea1-dirty: 0d1f493 (the uncommitted change of the tree was committed unchanged as 0d1f493).
 
-The momentum enhancement factors of Chocron et al. (2019), Table 1, against which E4 is compared:
-2.14, 2.40 and 2.16 for the three shots on the axis of the cylinder, and 2.06 for the shot off the axis.
+## Performance (Section 8)
+
+| deck | commit | GPU | started | wall [s] | outcome | versions | deck sha256 (16) |
+|---|---|---|---|---|---|---|---|
+| `performance/A2_layers8.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:14 | 14 | exit code 0; benchmark `tools/step_baseline.py record --steps 200 --time 100 500 --repeats 3` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | c620e472829781e5 |
+| `performance/A2_layers16.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:14 | 27 | exit code 0; benchmark `tools/step_baseline.py record --steps 50 --time 20 180 --repeats 2` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | 06ec2d44026e2557 |
+| `performance/A2_layers24.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:14 | 101 | exit code 0; benchmark `tools/step_baseline.py record --steps 50 --time 20 180 --repeats 2` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | 67300c24dcd962a4 |
+| `performance/A2_layers32.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:16 | 262 | exit code 0; benchmark `tools/step_baseline.py record --steps 50 --time 20 180 --repeats 2` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | 48a9f6fbd0a0616c |
+| `performance/A2_layers40.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:20 | 559 | exit code 0; benchmark `tools/step_baseline.py record --steps 50 --time 20 180 --repeats 2` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | eb393c1c117f77f0 |
+| `performance/A2_layers43.json` | 3b97636 | NVIDIA L40 (cuda:0) | 2026-12-09 15:30 | 713 | exit code 0; benchmark `tools/step_baseline.py record --steps 50 --time 20 180 --repeats 2` | Python 3.12.3, Warp 1.17.0; driver 580.196.07 | c5742423d018fc90 |
+| `performance/A2_layers48.json` | 75bae2c | NVIDIA L40 (cuda:0) | 2026-11-12 16:13 | 20 | exit code 1: out of memory at the allocation of the neighbour list | driver 580.178.04 | efdba83dcca14b88 |
+
+## Section 8.2, the consumer GPU
+
+One benchmark run of the 16-layer debris-cloud deck, whose keys and values are those of
+`performance/A2_layers16.json`, on an NVIDIA GeForce RTX 4060 Ti (8 GiB) of a second machine on
+2026-11-12: development commit f3de091c, driver 595.99.02, Python 3.12.13, Warp 1.17.0, NumPy
+2.4.6, command `tools/step_baseline.py record --steps 200 --time 100 500 --repeats 3`, with no
+other process on the GPU. The L40 step time quoted with it in the text (62.8 ms) was measured
+with the same commit and settings on 2026-11-12.

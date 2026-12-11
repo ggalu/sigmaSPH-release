@@ -120,7 +120,7 @@ version that this release does not ship; it skips them and prints their number.
 ## Included scenes
 
 The scenes use the unit system mm, GPa, ms (density in kg/mm³, velocity in mm/ms = m/s),
-except the benchmarks 28-01 to 28-05, which use SI units.
+except the four benchmarks of Zhang et al. and the benchmarks 28-01 to 28-05, which use SI units.
 
 | scene | what it is |
 |---|---|
@@ -128,8 +128,12 @@ except the benchmarks 28-01 to 28-05, which use SI units.
 | `data/scenes/02-04_tensile_axi_dogbone_graded_mesh_r8.json`, `02-05_tensile_axi_dogbone_graded_mesh_r30.json` | the same bar with 8 and 30 elements across the radius (416 and 5,760 particles). |
 | `data/scenes/07-01_hvi_axi_tantalum_qamar_spall.json` | a 5 km/s impact of a blunt tantalum cylinder on a tantalum plate after Qamar et al. (2025), modelling dynamic spallation with Chu–Needleman nucleation and Cocks–Ashby void growth (axisymmetric, 80,800 particles). |
 | `data/scenes/08-00_hvi_3d_quarter_al_concrete150_chocron_gk.json` | a 25.4 mm aluminium sphere into a 150 MPa concrete plate (Ø300 × 24 mm) at 2 km/s, after Chocron et al. (2019) and Kim et al. (2025): Holmquist–Johnson–Cook concrete with the Grady–Kipp dynamic tensile model, as a 3D quarter model at 1 mm spacing, 426,269 particles. This is a large run with large output; `tools/fragment_distribution.py` evaluates the fragments. |
+| `data/scenes/27-00_hvi_3d_quarter_piekutowski_4-1291.json` to `27-03_hvi_3d_quarter_piekutowski_4-1291_spall_fine.json` | the debris cloud of shot 4-1291 of Piekutowski (1996), a 9.53 mm sphere of Al 2017-T4 at 6.71 km/s on a 1.55 mm sheet of Al 6061-T6, as a 3D quarter model at 8 and 16 particle layers through the sheet, without a failure model (27-00, 27-01) and with the spall threshold (27-02, 27-03). `preprocessor/make_piekutowski_deck.py` writes these decks at other numbers of layers. |
+| `data/scenes/30-00_perforation_axi_apm2_core_weldox700e.json` | the hard core of an APM2 bullet (27.6 mm long, 6.1 mm diameter) at 800 m/s on two 6 mm plates of Weldox 700E steel in contact, after Børvik, Dey and Clausen (2009), axisymmetric, with modified Johnson–Cook strength and the Cockcroft–Latham fracture criterion in the plates (316,717 particles). |
+| `data/scenes/Zhang_verification_01_oscillating_plate.json`, `Zhang_verification_02_bending_column.json`, `05-00_spinning_cube_zhang2026.json`, `Zhang_verification_04_round_taylor_bar.json` | four benchmarks of Zhang et al. (2025, 2026) in SI units: the oscillating cantilever plate in plane strain (its particle file is written by `python3 preprocessor/make_zhang2025_cases.py --case plate --plate-divisions 20`), the bending rubber column, the free elastic cube in rigid rotation, and the round aluminium Taylor bar against a rigid frictionless wall. |
 | `data/scenes/28-00_hourglass_axi_dogbone_rayleigh.json` to `28-05_hourglass_taylor_bar_axi.json` | the cases of the hourglass article (see below), all with the Rayleigh form of the hourglass damper: the axisymmetric dogbone of the convergence study (mm, GPa, ms), and the oscillating plate, the spinning disc, the colliding rings of equal and of dissimilar materials, and the axisymmetric Taylor bar (SI units). The plate reads a particle file that `python3 preprocessor/make_zhang2025_cases.py --case plate --plate-divisions 40` writes. |
 | `tests/data/scenes/` | small scenes that the test suite reads. |
+| `paper/decks/` | the decks of every run whose results appear in the article on sigmaSPH in Computer Physics Communications, with the record of the runs in `paper/RUNS.md`; `paper/README.md` describes them. |
 
 The comments at the top of each scene file explain its parameters. Some comments refer to
 documents and analysis scripts that are not part of this release.

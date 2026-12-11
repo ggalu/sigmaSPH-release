@@ -1,11 +1,11 @@
-# E5 reference data: Piekutowski (1996), shot 4-1291
+# Reference data of application A2: Piekutowski (1996), shot 4-1291
 
 Source: A. J. Piekutowski, "Formation and Description of Debris Clouds Produced by Hypervelocity
-Impact", NASA Contractor Report 4707, 1996 (`literature/Piekutowski1996_NASA-CR-4707.pdf`).
+Impact", NASA Contractor Report 4707, 1996.
 
 ## Why this shot
 
-The plan named two candidates at about 6.7 km/s, with sheets thick enough to carry several
+Two series of shots at about 6.7 km/s have sheets thick enough to carry several
 particles through their thickness at an affordable spacing: t/D = 0.163 and t/D = 0.234. Of the
 five t/D = 0.234 shots, three have no usable radiographs (the x-rays fired at the wrong time,
 shots 4-1351, 4-1718, 4-1719), shot 4-1720 was at 2.44 km/s, and shot 4-1352 has two post-impact

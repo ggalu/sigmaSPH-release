@@ -1,0 +1,153 @@
+# Z1_plate_H40_nolim.json: Z1, the oscillating plate at H/dp = 40, with the fast Rayleigh damper, without the limiter of the Riemann solver.
+# Derived from data/scenes/Zhang_verification_01_oscillating_plate.json; the keys that differ from it:
+#   Domain.particleRadius = 0.00025
+#   Hourglass.form = "rate_bounded"
+#   Hourglass.limiter = "gen_minmod"
+#   Hourglass.limiterBeta = 0.5
+#   Hourglass.superTimeStepping.count = "lattice"
+#   Hourglass.superTimeStepping.holdConstrained = true
+#   Hourglass.superTimeStepping.integrator = "explicit"
+#   Hourglass.superTimeStepping.mode = "subcycle"
+#   Hourglass.superTimeStepping.split = "kick"
+#   Materials[plate_elastic].riemannLimiter = false
+#   ParticlesFile = "data/particles/zhang2025_oscillating_plate_h40.nc"
+#   SolidBlocks[0].end = [0.2, 0.01, 0.00025]
+#   SolidBlocks[0].start = [-0.01, -0.01, -0.00025]
+# The particle file data/particles/zhang2025_oscillating_plate_h40.nc is not under version control; write it first, from the repository root:
+#   python3 preprocessor/make_zhang2025_cases.py --case plate --plate-divisions 40
+# Run from the repository root: python src/run_warp.py --scene_file paper/decks/Z1_plate/Z1_plate_H40_nolim.json --no-gui
+{
+  "ParticlesFile": "data/particles/zhang2025_oscillating_plate_h40.nc",
+  "Domain": {
+    "start": [
+      -0.05,
+      -0.25,
+      -0.02
+    ],
+    "end": [
+      0.25,
+      0.25,
+      0.02
+    ],
+    "particleRadius": 0.00025,
+    "supportRadiusFactor": 6.0,
+    "planeStrain": true,
+    "boundary": "open"
+  },
+  "Time": {
+    "CFL": 0.15,
+    "duration": 1.0,
+    "maxSteps": 500000,
+    "stepsPerRenderUpdate": 50
+  },
+  "Solver": {
+    "type": "hypoElastic",
+    "allowNegativePressure": true,
+    "riemannSolver": true,
+    "kernelCorrection": true,
+    "lEigTol": 0.05,
+    "fullForce": true
+  },
+  "Materials": [
+    {
+      "name": "plate_elastic",
+      "density0": 1000.0,
+      "riemannLimiter": false,
+      "eos": {
+        "type": "linear"
+      },
+      "strength": {
+        "type": "hypoElastic",
+        "youngsModulus": 2000000.0,
+        "poissonRatio": 0.3975
+      }
+    }
+  ],
+  "Load": {
+    "gravitation": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "rampTime": 0.0
+  },
+  "Diffusion": {
+    "delta": 0.0
+  },
+  "Shifting": {
+    "enabled": true,
+    "mode": "colle",
+    "maMode": "fixed",
+    "maFixed": 0.05,
+    "maxShift": 0.009,
+    "lambdaLo": 0.2,
+    "lambdaHi": 0.75,
+    "clamp": "displacement",
+    "aleMomentum": true,
+    "aleHistory": true
+  },
+  "Hourglass": {
+    "alpha": 1.0,
+    "form": "rate_bounded",
+    "limiter": "gen_minmod",
+    "limiterBeta": 0.5,
+    "superTimeStepping": {
+      "mode": "subcycle",
+      "split": "kick",
+      "count": "lattice",
+      "integrator": "explicit",
+      "holdConstrained": true
+    }
+  },
+  "Constraints": [
+    {
+      "name": "clamp",
+      "region": [
+        [
+          -0.02,
+          -0.02,
+          -0.01
+        ],
+        [
+          0.0,
+          0.02,
+          0.01
+        ]
+      ],
+      "components": "xy",
+      "displacement": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "SolidBlocks": [
+    {
+      "material": "plate_elastic",
+      "objectId": 0,
+      "start": [
+        -0.01,
+        -0.01,
+        -0.00025
+      ],
+      "end": [
+        0.2,
+        0.01,
+        0.00025
+      ],
+      "color": [
+        70,
+        130,
+        180
+      ]
+    }
+  ],
+  "Output": {
+    "netcdf": true,
+    "timeInterval": 0.005,
+    "metrics": true,
+    "metricsInterval": 100,
+    "constraints": false
+  }
+}

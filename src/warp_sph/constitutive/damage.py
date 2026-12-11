@@ -9,6 +9,7 @@ Implements:
 - Cocks-Ashby void nucleation and growth (DAM001)
 - Holmquist-Johnson-Cook (HJC) compressive damage (DAM002) & Grady-Kipp tension (DAM003)
 - Orthotropic directional damage (Hashin criteria and unilateral contact)
+- Cockcroft-Latham ductile fracture (DAM007): plastic work of the largest tensile principal stress
 - Non-local source stub (udamage_source)
 """
 import warp as wp
@@ -83,6 +84,9 @@ from .common import (
     ODM_YT,
     ODM_ZT,
     THR_SPALL,
+    CLD_WCR,
+    CLD_UF,
+    CLD_SPALL,
 )
 
 
@@ -194,6 +198,49 @@ def jc_damage_step(
         if soft > 0.0:
             Dn = wp.min(1.0, Dn + l_c * soft / u_f)
     return om, Dn
+
+
+@wp.func
+def cl_max_principal(p_raw: float, s: wp.mat33) -> float:
+    """DAM007: the largest principal stress of sigma = s - p_raw I.  In plane strain s holds the
+    out-of-plane sigma_zz and in axisymmetry its (2,2) entry is the hoop stress, so the largest
+    eigenvalue of the 3x3 is the largest principal stress in every dimensionality."""
+    sig = s - p_raw * wp.identity(n=3, dtype=float)
+    sig = 0.5 * (sig + wp.transpose(sig))
+    Q, ev = wp.eig3(sig)
+    return wp.max(wp.max(ev[0], ev[1]), ev[2])
+
+
+@wp.func
+def cl_damage_step(
+    W: float,
+    D: float,
+    sig1: float,
+    d_eps: float,
+    w_cr: float,
+    u_f: float,
+    l_c: float,
+):
+    """DAM007 Cockcroft-Latham: W += <sigma_1> d_eps.  Once W reaches w_cr, the plastic strain
+    beyond initiation softens D by l_c d_eps / u_f, as the Johnson-Cook softening does; u_f <= 0
+    fails the particle outright (D = 1), the element erosion of Borvik et al. (2009).  In the step
+    that crosses w_cr only the part of d_eps beyond initiation, d_eps (W_new - w_cr) / dW, counts.
+    A failed particle (D = 1) books no more work: its yield surface has shrunk to zero, so all its
+    deformation is plastic and its sigma_1 is the raw tension it no longer carries."""
+    Wn = W
+    Dn = D
+    if d_eps > 0.0 and D < 1.0:
+        dW = wp.max(sig1, 0.0) * d_eps
+        Wn = W + dW
+        if Wn >= w_cr:
+            excess = d_eps
+            if W < w_cr:
+                excess = d_eps * (Wn - w_cr) / dW
+            if u_f > 0.0:
+                Dn = wp.min(1.0, Dn + l_c * excess / u_f)
+            else:
+                Dn = float(1.0)
+    return Wn, Dn
 
 
 @wp.func
@@ -634,6 +681,51 @@ def udamage_johnson_cook(
         D_new = float(1.0)
     p_eff = wp.max(p_raw, 0.0) + (1.0 - D_new) * wp.min(p_raw, 0.0)
     hsv[slot0, p_id] = om_new
+    hsv[HSV_DAMAGE, p_id] = D_new
+    return p_eff, s, D_new, float(0.0)
+
+
+@wp.func
+def udamage_cockcroft_latham(
+    dt: float,
+    p_raw: float,
+    s: wp.mat33,
+    d_eps_prod: float,
+    temp: float,
+    grad_v: wp.mat33,
+    lc: float,
+    rs: float,
+    mat_frame: wp.mat33,
+    ef_scale: float,
+    flaw_eps_min: float,
+    flaw_eps_max: float,
+    flaw_n: float,
+    cm: wp.array2d(dtype=float),
+    mat_id: int,
+    off: int,
+    hsv: wp.array2d(dtype=float),
+    slot0: int,
+    p_id: int,
+    rho: float,
+    rho0: float,
+) -> tuple[float, wp.mat33, float, float]:
+    """Cockcroft-Latham ductile fracture DAM007 (§3 uniform interface).  The work W (slot0) grows
+    by <sigma_1> d_eps_p with the stress after this step's plastic return, the backward-Euler
+    reading of W = int <sigma_1> d eps_p; the principal stress is formed only where the particle
+    flows.  The optional spall strength acts as on the Johnson-Cook card."""
+    W = hsv[slot0, p_id]
+    D = hsv[HSV_DAMAGE, p_id]
+    W_new = W
+    D_new = D
+    if d_eps_prod > 0.0:
+        sig1 = cl_max_principal(p_raw, s)
+        W_new, D_new = cl_damage_step(W, D, sig1, d_eps_prod, cm[mat_id, off + CLD_WCR],
+                                      cm[mat_id, off + CLD_UF], lc)
+    p_spall = cm[mat_id, off + CLD_SPALL]
+    if p_spall > 0.0 and -p_raw > p_spall:
+        D_new = float(1.0)
+    p_eff = wp.max(p_raw, 0.0) + (1.0 - D_new) * wp.min(p_raw, 0.0)
+    hsv[slot0, p_id] = W_new
     hsv[HSV_DAMAGE, p_id] = D_new
     return p_eff, s, D_new, float(0.0)
 
